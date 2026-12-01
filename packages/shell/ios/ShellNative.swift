@@ -489,6 +489,7 @@ protocol AppNative {
   static func appIcons(_ size: Double) -> [[String: Any]]
   static func appIcon() -> String
   static func setAppIcon(_ id: String)
+  static func appIconOnBundle(_ promise: Promise)
   static func systemInfo() -> [String: Any]
   static func focusReport() -> String
   static func crashReports(_ since: Double) -> [[String: Any]]
@@ -554,6 +555,10 @@ extension AppNative {
 
   static var setAppIconFunction: AnyDefinition {
     AsyncFunction("setAppIcon") { (id: String) in Self.setAppIcon(id) }.runOnQueue(.main)
+  }
+
+  static var appIconOnBundleFunction: AnyDefinition {
+    AsyncFunction("appIconOnBundle") { (promise: Promise) in Self.appIconOnBundle(promise) }.runOnQueue(.main)
   }
 
   static var systemInfoFunction: AnyDefinition {

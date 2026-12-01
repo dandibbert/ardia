@@ -168,6 +168,7 @@ export const shell = defineModuleDomain({
         appIcons: { args: [["size", "number"]], result: "AppIcon[]", swiftResult: "[[String: Any]]", async: true, queue: "main", mac: "custom", desktop: "custom", windows: "custom" },
         appIcon: { args: [], result: "string", async: true, queue: "main", mac: "custom", desktop: "custom", windows: "custom" },
         setAppIcon: { args: [["id", "string"]], result: "void", async: true, queue: "main", mac: "custom", desktop: "custom", windows: "absent" },
+        appIconOnBundle: { args: [], result: "string", async: true, promise: true, queue: "main", mac: "custom", desktop: "custom", windows: "absent" },
         systemInfo: { args: [], result: "SystemInfo", swiftResult: "[String: Any]", async: false, mac: "custom", desktop: "absent", windows: "custom" },
         focusReport: { args: [], result: "string", async: true, queue: "main", mac: "custom", desktop: "custom", windows: "absent" },
         crashReports: { args: [["since", "number"]], result: "CrashReport[]", swiftResult: "[[String: Any]]", async: true, mac: "custom", desktop: "custom", windows: "custom" },
