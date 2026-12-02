@@ -166,10 +166,6 @@ impl SettingsDestination {
             },
             Command::ManagePlugins => Some(Self::pane(Pane::Plugins)),
             Command::KeyboardShortcuts => Some(Self::pane(Pane::Shortcuts)),
-            Command::ManageExtensions => Some(SettingsDestination {
-                reveal: Some(EXTENSIONS_ROW),
-                ..Self::profiles_with(profile)
-            }),
             Command::Autofill => Some(match arg {
                 Some("passwords") => SettingsDestination {
                     detail: Some(Detail::Passwords),

@@ -734,6 +734,50 @@ impl LittleArdiaWindowView {
                         window: self.window_id.clone(),
                         profile: ardia_state::ProfileId::new(profile),
                     });
+                } else if let Some((ardia_state::commands::Command::ManageExtensions, arg)) =
+                    ardia_state::commands::Command::parse_id(other)
+                {
+                    let url = crate::popovers::extensions::manage_url(arg);
+                    let profile = self
+                        .state
+                        .window(self.window_id.as_str())
+                        .map(|w| w.profile_id.clone());
+                    let main = self
+                        .state
+                        .main_window_for(profile.as_ref())
+                        .filter(|id| {
+                            profile.as_ref().is_none_or(|target| {
+                                self.state
+                                    .window(id.as_str())
+                                    .is_some_and(|w| &w.profile_id == target)
+                            })
+                        })
+                        .cloned();
+                    match main {
+                        Some(main) => {
+                            self.host.dispatch(Action::NewTab {
+                                window: main.clone(),
+                                tab: ardia_state::NewTab {
+                                    url: Some(url),
+                                    ..ardia_state::NewTab::default()
+                                },
+                            });
+                            self.host.dispatch(Action::FocusWindow {
+                                window: main.clone(),
+                            });
+                            if let Some(handle) = crate::window::WindowRegistry::get(&main, cx) {
+                                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                            }
+                        }
+                        None => {
+                            self.host.dispatch(Action::OpenWindow {
+                                kind: ardia_state::windows::WindowKind::Main,
+                                profile,
+                                url: Some(url),
+                                frame: None,
+                            });
+                        }
+                    }
                 } else if let Some(target) = ardia_state::commands::Command::parse_id(other)
                     .and_then(|(cmd, arg)| {
                         let profile = self

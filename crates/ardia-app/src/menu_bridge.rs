@@ -957,6 +957,10 @@ impl AppCoordinator {
                 self.open_in_tab(REPORT_PROBLEM_URL)?;
                 ran
             }
+            "manageExtensions" if run_window.is_none() => {
+                self.open_in_tab(&ardia_ui::popovers::extensions::manage_url(arg))?;
+                ran
+            }
             _ => {
                 let Some((parsed, _)) = Command::parse_id(command) else {
                     return Err(format!("{command} isn't a command"));

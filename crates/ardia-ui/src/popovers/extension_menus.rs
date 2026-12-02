@@ -5,7 +5,6 @@ use crate::host_data::ExtensionItem;
 use crate::msg::{Emit, Msg};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
 use crate::popovers::extensions::WEB_STORE_URL;
-use crate::settings::SettingsDestination;
 use crate::window::chrome::Chrome;
 
 fn open_tab(c: &Chrome, url: &str) -> Msg {
@@ -62,9 +61,7 @@ pub fn overflow_entries(c: &Chrome) -> Vec<MenuEntry> {
         vec![
             MenuItem::new("manage", "Manage Extensions…")
                 .symbol("puzzlepiece.extension")
-                .msg(Msg::SettingsTo(SettingsDestination::extensions(
-                    c.window.profile_id.clone(),
-                )))
+                .msg(Msg::command("manageExtensions"))
                 .entry(),
             MenuItem::new("add", "Add Extension…")
                 .symbol("plus")
@@ -153,10 +150,7 @@ pub fn extension_entries(c: &Chrome, extension: &str) -> Vec<MenuEntry> {
         vec![
             MenuItem::new("manage", "Manage Extension")
                 .symbol("puzzlepiece.extension")
-                .msg(Msg::SettingsTo(SettingsDestination::extension(
-                    c.window.profile_id.clone(),
-                    item.id.clone(),
-                )))
+                .msg(Msg::Command(format!("manageExtensions:{}", item.id).into()))
                 .entry(),
         ],
         vec![

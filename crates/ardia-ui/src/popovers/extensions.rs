@@ -20,6 +20,16 @@ pub const POPUP_GAP: f32 = 6.0;
 pub const MANAGE_URL: &str = "chrome://extensions";
 pub const WEB_STORE_URL: &str = "https://chromewebstore.google.com/category/extensions";
 
+pub fn manage_url(extension_id: Option<&str>) -> String {
+    match extension_id.filter(|id| !id.is_empty()) {
+        Some(id) => format!(
+            "{MANAGE_URL}/?id={}",
+            ardia_state::omnibox::url::encode_uri_component(id)
+        ),
+        None => MANAGE_URL.to_owned(),
+    }
+}
+
 thread_local! {
     static ANCHORS: RefCell<HashMap<(WindowId, String), Bounds<Pixels>>> = RefCell::new(HashMap::new());
 }

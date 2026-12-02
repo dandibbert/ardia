@@ -1908,6 +1908,19 @@ impl SettingsWindowView {
                 }
                 window.focus(&self.focus, cx);
             }
+            other
+                if matches!(
+                    ardia_state::commands::Command::parse_id(other),
+                    Some((ardia_state::commands::Command::ManageExtensions, _))
+                ) =>
+            {
+                let arg = ardia_state::commands::Command::parse_id(other).and_then(|(_, arg)| arg);
+                self.open_url(
+                    crate::popovers::extensions::manage_url(arg),
+                    panes::selected_profile(self),
+                    cx,
+                );
+            }
             "findInPage" | "focusCommandBar" | "searchTabs" => {
                 crate::primitives::text_input::focus_input(&self.search, window, cx);
             }

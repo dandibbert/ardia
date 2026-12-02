@@ -1247,7 +1247,6 @@ impl BrowserWindowView {
             ),
             Command::OpenSettings
             | Command::ManagePlugins
-            | Command::ManageExtensions
             | Command::Autofill
             | Command::KeyboardShortcuts => {
                 let msg =
@@ -1256,6 +1255,75 @@ impl BrowserWindowView {
                         _ => Msg::Utility(UtilityWindowKind::Settings),
                     };
                 send(self, msg, window, cx)
+            }
+            Command::ManageExtensions => {
+                let url = crate::popovers::extensions::manage_url(arg);
+                let is_incognito = self
+                    .state
+                    .window(window_id.as_str())
+                    .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::Incognito);
+                if is_incognito {
+                    let profile = self.window_profile().map(|p| p.incognito_original());
+                    let main = self
+                        .state
+                        .main_window_for(profile.as_ref())
+                        .filter(|id| {
+                            profile.as_ref().is_none_or(|target| {
+                                self.state
+                                    .window(id.as_str())
+                                    .is_some_and(|w| &w.profile_id == target)
+                            })
+                        })
+                        .cloned();
+                    match main {
+                        Some(main) => {
+                            send(
+                                self,
+                                Msg::Stores(vec![
+                                    Action::NewTab {
+                                        window: main.clone(),
+                                        tab: ardia_state::NewTab {
+                                            url: Some(url),
+                                            ..ardia_state::NewTab::default()
+                                        },
+                                    },
+                                    Action::FocusWindow {
+                                        window: main.clone(),
+                                    },
+                                ]),
+                                window,
+                                cx,
+                            );
+                            if let Some(handle) = crate::window::WindowRegistry::get(&main, cx) {
+                                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                            }
+                        }
+                        None => send(
+                            self,
+                            Msg::Store(Action::OpenWindow {
+                                kind: ardia_state::windows::WindowKind::Main,
+                                profile,
+                                url: Some(url),
+                                frame: None,
+                            }),
+                            window,
+                            cx,
+                        ),
+                    }
+                } else {
+                    send(
+                        self,
+                        Msg::Store(Action::NewTab {
+                            window: window_id,
+                            tab: ardia_state::NewTab {
+                                url: Some(url),
+                                ..ardia_state::NewTab::default()
+                            },
+                        }),
+                        window,
+                        cx,
+                    );
+                }
             }
             Command::ClearBrowsingData => {
                 crate::pages::history::request_clear_data(&window_id);

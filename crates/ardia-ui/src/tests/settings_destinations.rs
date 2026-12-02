@@ -15,7 +15,6 @@ use crate::popovers::context_menu::{MenuEntry, MenuItem};
 use crate::popovers::extension_menus::{extension_entries, overflow_entries};
 use crate::popovers::toast::{ENGINE_VIDEO_SETTINGS_ACTION, open_settings_action};
 use crate::settings::data::SettingsQuery;
-use crate::settings::destination::EXTENSIONS_ROW;
 use crate::settings::rows::Pane;
 use crate::settings::subpages::Detail;
 use crate::settings::{SettingsDestination, SettingsWindowView};
@@ -225,37 +224,30 @@ fn clicking_site_settings_from_incognito_opens_the_original_profiles_site_page(
 }
 
 #[gpui::test]
-fn clicking_manage_extensions_in_site_controls_reveals_that_profiles_extensions(
-    cx: &mut TestAppContext,
-) {
+fn clicking_manage_extensions_in_site_controls_opens_chrome_extensions(cx: &mut TestAppContext) {
     let (browser, work) = second_profile_browser(cx);
     let tab = browser.new_tab(cx, "https://docs.example/guide");
     browser.host.set_site_panel(tab, SitePanel::default());
     send(&browser, cx, Msg::TogglePopover(Popover::SiteControls));
     assert!(browser.bounds(cx, "site-extensions-manage").is_some());
+    browser.host.take_calls();
     browser.click(cx, "site-extensions-manage");
-    let settings = open_settings_for(&browser.host, cx);
-    assert_eq!(
-        settings.read_with(cx, |v, _| v.pane()).expect("open"),
-        Pane::Profiles
-    );
-    assert_eq!(shown_profile(cx, settings), Some(work));
-    assert_eq!(
-        settings
-            .read_with(cx, |v, _| v.detail().cloned())
-            .expect("open"),
-        None
-    );
-    assert_eq!(
-        settings.read_with(cx, |v, _| v.flashed()).expect("open"),
-        Some(EXTENSIONS_ROW)
+    let state = browser.state();
+    let active = state
+        .active_tab(browser.window.as_str())
+        .expect("extensions tab");
+    assert_eq!(active.url, "ardia://extensions");
+    assert_eq!(active.profile_id, work);
+    assert!(
+        !browser
+            .host
+            .take_calls()
+            .contains(&HostCall::Utility(UtilityWindowKind::Settings))
     );
 }
 
 #[gpui::test]
-fn extension_menus_open_the_extension_detail_and_profile_extensions_section(
-    cx: &mut TestAppContext,
-) {
+fn extension_menus_open_chrome_extensions_pages(cx: &mut TestAppContext) {
     let (browser, work) = second_profile_browser(cx);
     browser.host.set_extensions(vec![ExtensionItem {
         id: "ext-42".into(),
@@ -265,7 +257,6 @@ fn extension_menus_open_the_extension_detail_and_profile_extensions_section(
         ..ExtensionItem::default()
     }]);
     browser.redraw(cx);
-    let settings = open_settings_for(&browser.host, cx);
     let (manage_ext_msgs, manage_all_msgs) = browser
         .handle
         .read_with(cx, |view, _| {
@@ -298,36 +289,93 @@ fn extension_menus_open_the_extension_detail_and_profile_extensions_section(
         send(&browser, cx, msg);
     }
     cx.run_until_parked();
-    assert_eq!(
-        settings.read_with(cx, |v, _| v.pane()).expect("open"),
-        Pane::Profiles
-    );
-    assert_eq!(shown_profile(cx, settings), Some(work.clone()));
-    assert_eq!(
-        settings
-            .read_with(cx, |v, _| v.detail().cloned())
-            .expect("open"),
-        Some(Detail::Extension("ext-42".into()))
-    );
+    let state = browser.state();
+    let active = state
+        .active_tab(browser.window.as_str())
+        .expect("extension detail tab");
+    assert_eq!(active.url, "ardia://extensions/?id=ext-42");
+    assert_eq!(active.profile_id, work);
+    drop(state);
+
     for msg in manage_all_msgs {
         send(&browser, cx, msg);
     }
     cx.run_until_parked();
+    let state = browser.state();
+    let active = state
+        .active_tab(browser.window.as_str())
+        .expect("extensions tab");
+    assert_eq!(active.url, "ardia://extensions");
+    assert_eq!(active.profile_id, work);
+    drop(state);
+
+    let settings = open_settings_for(&browser.host, cx);
+    let before = browser.state().tabs.len();
+    settings
+        .update(cx, |view, window, cx| {
+            view.handle(Msg::command("manageExtensions"), window, cx);
+        })
+        .expect("open");
+    cx.run_until_parked();
+    assert_eq!(browser.state().tabs.len(), before + 1);
     assert_eq!(
-        settings.read_with(cx, |v, _| v.pane()).expect("open"),
-        Pane::Profiles
+        browser
+            .state()
+            .active_tab(browser.window.as_str())
+            .map(|tab| tab.url.as_str()),
+        Some("ardia://extensions")
     );
-    assert_eq!(shown_profile(cx, settings), Some(work));
+}
+
+#[gpui::test]
+fn incognito_manage_extensions_opens_in_original_profile_window(cx: &mut TestAppContext) {
+    let (browser, work) = second_profile_browser(cx);
+    let incognito_window = browser
+        .host
+        .store()
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: Some(work.clone()),
+            url: Some("https://private.example/secret".into()),
+            frame: None,
+        })
+        .expect("incognito opens")
+        .window
+        .expect("incognito id");
+    let shared: Arc<dyn UiHost> = browser.host.clone();
+    let handle = cx
+        .update(|cx| {
+            open_browser_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: incognito_window.clone(),
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("window opens")
+        .downcast::<crate::window::browser_window::BrowserWindowView>()
+        .expect("browser view");
+    cx.run_until_parked();
+    let incognito = Browser {
+        host: browser.host.clone(),
+        window: incognito_window.clone(),
+        handle,
+    };
+    send(&incognito, cx, Msg::command("manageExtensions"));
+    let state = browser.state();
     assert_eq!(
-        settings
-            .read_with(cx, |v, _| v.detail().cloned())
-            .expect("open"),
-        None
+        state
+            .active_tab(incognito_window.as_str())
+            .map(|tab| tab.url.as_str()),
+        Some("https://private.example/secret")
     );
-    assert_eq!(
-        settings.read_with(cx, |v, _| v.flashed()).expect("open"),
-        Some(EXTENSIONS_ROW)
-    );
+    let main_tab = state
+        .active_tab(browser.window.as_str())
+        .expect("main window extensions tab");
+    assert_eq!(main_tab.url, "ardia://extensions");
+    assert_eq!(main_tab.profile_id, work);
 }
 
 #[gpui::test]
