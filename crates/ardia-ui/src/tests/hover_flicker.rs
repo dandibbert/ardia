@@ -1869,3 +1869,72 @@ fn flicker_catcher_self_tests_flag_transient_button_trail_fill_and_jump_regressi
         "{glass_errs:?}"
     );
 }
+
+#[gpui::test]
+fn address_bar_copy_button_stays_pinned_at_rightmost_edge(cx: &mut TestAppContext) {
+    for (mode, field, copy_sel, hover_buttons) in [
+        (
+            "toolbar",
+            "url-field",
+            "url-copy",
+            vec!["url-bookmark", "url-split", "url-site-controls"],
+        ),
+        (
+            "sidebar",
+            "arc-address",
+            "field-copy",
+            vec!["field-bookmark", "field-site-trailing"],
+        ),
+    ] {
+        for show_bookmarks in [true, false] {
+            let browser = Browser::open(cx);
+            setting(&browser, cx, "addressBar", mode);
+            setting(&browser, cx, "addressBarButtons", "hover");
+            setting(&browser, cx, "showBookmarks", show_bookmarks);
+            browser.new_tab(cx, "https://example.com/path");
+            browser.redraw(cx);
+
+            let resting = browser
+                .bounds(cx, copy_sel)
+                .unwrap_or_else(|| panic!("{mode} showBookmarks={show_bookmarks}: {copy_sel} must be visible when unhovered"));
+            for &btn in &hover_buttons {
+                assert!(
+                    browser.bounds(cx, btn).is_none(),
+                    "{mode} showBookmarks={show_bookmarks}: {btn} must be hidden when unhovered"
+                );
+            }
+
+            let _ =
+                hover_field_and_find(&browser, cx, field, hover_buttons[hover_buttons.len() - 1]);
+            let hovered = browser
+                .bounds(cx, copy_sel)
+                .unwrap_or_else(|| panic!("{mode} showBookmarks={show_bookmarks}: {copy_sel} must stay visible when hovered"));
+            let dx = (f32::from(hovered.origin.x) - f32::from(resting.origin.x)).abs();
+            let dy = (f32::from(hovered.origin.y) - f32::from(resting.origin.y)).abs();
+            let dw = (f32::from(hovered.size.width) - f32::from(resting.size.width)).abs();
+            assert!(
+                dx <= BOUNDS_SLOP && dy <= BOUNDS_SLOP && dw <= BOUNDS_SLOP,
+                "{mode} showBookmarks={show_bookmarks}: {copy_sel} moved on hover: resting={resting:?}, hovered={hovered:?}"
+            );
+
+            for &btn in &hover_buttons {
+                if !show_bookmarks && (btn == "url-bookmark" || btn == "field-bookmark") {
+                    assert!(
+                        browser.bounds(cx, btn).is_none(),
+                        "{mode}: bookmark button must stay hidden when showBookmarks=false"
+                    );
+                    continue;
+                }
+                let other = browser.bounds(cx, btn).unwrap_or_else(|| {
+                    panic!(
+                        "{mode} showBookmarks={show_bookmarks}: {btn} must be visible when hovered"
+                    )
+                });
+                assert!(
+                    f32::from(other.right()) <= f32::from(hovered.left()) + BOUNDS_SLOP,
+                    "{mode} showBookmarks={show_bookmarks}: {copy_sel} ({hovered:?}) must sit to the right of {btn} ({other:?})"
+                );
+            }
+        }
+    }
+}

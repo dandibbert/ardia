@@ -396,43 +396,44 @@ fn popover_is(c: &Chrome, popover: &Popover) -> bool {
     c.window.chrome.popover.as_ref() == Some(popover)
 }
 
-fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
+fn bookmark_button(bar: &Bar, tab: &Tab) -> AnyElement {
     let c = bar.c;
-    if c.state.settings.show_bookmarks {
-        let bookmarked = c
-            .state
-            .bookmarks_of(&tab.profile_id)
-            .is_some_and(|tree| tree.find_url(&tab.url).is_some());
-        bar.field(
-            "url-bookmark",
-            if bookmarked {
-                Icon::BookmarkFill
-            } else {
-                Icon::Bookmark
-            },
-            if bookmarked {
-                SharedString::new_static("Remove Bookmark")
-            } else {
-                crate::content::find_bar::with_shortcut(
-                    "Bookmark This Page",
-                    crate::keybindings::hint(c.state, "bookmarkPage"),
-                )
-            },
-            false,
-            vec![crate::bookmarks_bar::toggle_message(c, tab)],
-        )
-    } else {
-        bar.field(
-            "url-copy",
-            Icon::Link,
+    let bookmarked = c
+        .state
+        .bookmarks_of(&tab.profile_id)
+        .is_some_and(|tree| tree.find_url(&tab.url).is_some());
+    bar.field(
+        "url-bookmark",
+        if bookmarked {
+            Icon::BookmarkFill
+        } else {
+            Icon::Bookmark
+        },
+        if bookmarked {
+            SharedString::new_static("Remove Bookmark")
+        } else {
             crate::content::find_bar::with_shortcut(
-                "Copy URL",
-                crate::keybindings::hint(c.state, "copyUrl"),
-            ),
-            false,
-            vec![Msg::command("copyUrl")],
-        )
-    }
+                "Bookmark This Page",
+                crate::keybindings::hint(c.state, "bookmarkPage"),
+            )
+        },
+        false,
+        vec![crate::bookmarks_bar::toggle_message(c, tab)],
+    )
+}
+
+fn copy_url_button(bar: &Bar, msgs: Vec<Msg>) -> AnyElement {
+    let c = bar.c;
+    bar.field(
+        "url-copy",
+        Icon::Link,
+        crate::content::find_bar::with_shortcut(
+            "Copy URL",
+            crate::keybindings::hint(c.state, "copyUrl"),
+        ),
+        false,
+        msgs,
+    )
 }
 
 pub fn page_host_label(url: &str) -> String {
@@ -783,7 +784,9 @@ fn address(
                 .items_center()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .when(shown.page, |this| this.child(page_button(bar, tab)))
+                .when(shown.page && c.state.settings.show_bookmarks, |this| {
+                    this.child(bookmark_button(bar, tab))
+                })
                 .when(shown.split, |this| {
                     this.child(bar.field(
                         "url-split",
@@ -889,7 +892,8 @@ fn address(
                         popover_is(c, &Popover::BlockedPopups),
                         focus_first(Msg::TogglePopover(Popover::BlockedPopups)),
                     ))
-                }),
+                })
+                .child(copy_url_button(bar, focus_first(Msg::command("copyUrl")))),
         )
         .into_any_element()
 }

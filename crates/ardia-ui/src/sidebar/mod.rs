@@ -506,7 +506,11 @@ fn field_accessories(
     pressed: Option<&'static str>,
 ) -> Option<AnyElement> {
     let shown = crate::content::toolbar::sidebar_field_extensions_shown(c, hovered);
-    let room = field_accessory_room(c.layout.sidebar_width, buttons);
+    let room = field_accessory_room(
+        c.layout.sidebar_width,
+        buttons,
+        c.state.settings.show_bookmarks,
+    );
     let (plugins, extensions) =
         crate::content::toolbar::sidebar_field_accessories(c, shown, room, pressed);
     if plugins.is_none() && extensions.is_none() {
@@ -524,7 +528,11 @@ fn field_accessories(
     )
 }
 
-pub(crate) fn field_accessory_room(sidebar_width: f32, buttons: Option<FieldButtons>) -> f32 {
+pub(crate) fn field_accessory_room(
+    sidebar_width: f32,
+    buttons: Option<FieldButtons>,
+    show_bookmarks: bool,
+) -> f32 {
     let chrome = match buttons {
         None => FIELD_EMPTY_LEFT + ardia_theme::tokens::space::XS,
         Some(buttons) => {
@@ -533,10 +541,10 @@ pub(crate) fn field_accessory_room(sidebar_width: f32, buttons: Option<FieldButt
             } else {
                 FIELD_TEXT_ALONE
             };
-            let controls = [buttons.leading, buttons.page, buttons.site_controls]
-                .into_iter()
-                .filter(|shown| *shown)
-                .count();
+            let controls = usize::from(buttons.leading)
+                + usize::from(buttons.page && show_bookmarks)
+                + usize::from(buttons.site_controls)
+                + 1;
             FIELD_CONTROL_INSET + text + controls as f32 * FIELD_CONTROL_BOX
         }
     };
@@ -684,45 +692,30 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
             )
             .into_any_element(),
     );
-    if shown.page {
-        let bookmarks = c.state.settings.show_bookmarks;
-        let bookmarked = bookmarks
-            && c.state
-                .bookmarks_of(&tab.profile_id)
-                .is_some_and(|tree| tree.find_url(&tab.url).is_some());
-        out.push(if bookmarks {
-            field_control(
-                c,
-                "field-bookmark",
-                if bookmarked {
-                    Icon::BookmarkFill
-                } else {
-                    Icon::Bookmark
-                },
-                false,
-                if bookmarked {
-                    SharedString::new_static("Remove Bookmark")
-                } else {
-                    crate::content::find_bar::with_shortcut(
-                        "Bookmark This Page",
-                        crate::keybindings::hint(c.state, "bookmarkPage"),
-                    )
-                },
-                Msg::command("bookmarkPage"),
-            )
-        } else {
-            field_control(
-                c,
-                "field-copy",
-                Icon::Link,
-                false,
+    if shown.page && c.state.settings.show_bookmarks {
+        let bookmarked = c
+            .state
+            .bookmarks_of(&tab.profile_id)
+            .is_some_and(|tree| tree.find_url(&tab.url).is_some());
+        out.push(field_control(
+            c,
+            "field-bookmark",
+            if bookmarked {
+                Icon::BookmarkFill
+            } else {
+                Icon::Bookmark
+            },
+            false,
+            if bookmarked {
+                SharedString::new_static("Remove Bookmark")
+            } else {
                 crate::content::find_bar::with_shortcut(
-                    "Copy URL",
-                    crate::keybindings::hint(c.state, "copyUrl"),
-                ),
-                Msg::command("copyUrl"),
-            )
-        });
+                    "Bookmark This Page",
+                    crate::keybindings::hint(c.state, "bookmarkPage"),
+                )
+            },
+            Msg::command("bookmarkPage"),
+        ));
     }
     if shown.site_controls {
         out.push(field_control(
@@ -737,6 +730,17 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
     if let Some(row) = field_accessories(c, hovered, Some(shown), None) {
         out.push(row);
     }
+    out.push(field_control(
+        c,
+        "field-copy",
+        Icon::Link,
+        false,
+        crate::content::find_bar::with_shortcut(
+            "Copy URL",
+            crate::keybindings::hint(c.state, "copyUrl"),
+        ),
+        Msg::command("copyUrl"),
+    ));
     out
 }
 

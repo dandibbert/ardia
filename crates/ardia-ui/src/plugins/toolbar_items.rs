@@ -542,7 +542,9 @@ mod tests {
         let button = crate::sidebar::FIELD_CONTROL_BOX;
         let controls = crate::sidebar::field_buttons(true, false, false);
         let plugin_room = |width| {
-            crate::sidebar::field_accessory_room(width, Some(controls)) - button - toolbar::ITEM_GAP
+            crate::sidebar::field_accessory_room(width, Some(controls), false)
+                - button
+                - toolbar::ITEM_GAP
         };
         let long_label = "A toolbar label that reaches the maximum width";
         let mut pair = vec![entry(Some(long_label)); 2];
