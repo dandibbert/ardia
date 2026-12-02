@@ -1,0 +1,1 @@
+Reports React Native Hermes JS-thread stalls in apps/browser/src/state/telemetry/jsStalls.ts. GPUI runs no JS engine for its UI.
