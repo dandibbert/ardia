@@ -420,6 +420,9 @@ impl AppCoordinator {
             self.settle_pending_link(&event);
             self.note_typed_redirect_event(&event);
             crate::pointer_hold::forget_ended(&event);
+            if self.swallowed_by_little_ardia_link(&event) {
+                continue;
+            }
             if self.swallowed_by_internal_page(&event) {
                 continue;
             }
@@ -1472,6 +1475,12 @@ impl AppCoordinator {
         };
         let info = engine.tab_info(tab).unwrap_or_default();
         let known = info.profile.and_then(|profile| self.profile_owner(profile));
+        let link_profile = known.as_ref().map(|known| match &known.owner {
+            ProfileOwner::Regular(profile) | ProfileOwner::Private(profile) => profile.clone(),
+        });
+        if self.handle_little_ardia_link_tab(tab, &info.url, link_profile) {
+            return;
+        }
         let (window_private, window_engine_profile) = {
             let state = self.store.snapshot();
             let listed = state.window(state_window.as_str());

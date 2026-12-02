@@ -823,6 +823,7 @@ impl AppCoordinator {
                 bridge.profile_keys.insert(profile.clone(), folder);
                 drop(bridge);
                 self.content_blocker_profile_loaded(profile, id);
+                self.little_ardia_link_profile_loaded(profile, id);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
                 self.page_icons_profile_opened();
@@ -923,6 +924,7 @@ impl AppCoordinator {
                     return;
                 }
                 self.content_blocker_profile_loaded(profile, id);
+                self.little_ardia_link_profile_loaded(profile, id);
                 #[cfg(target_os = "macos")]
                 if !profile.is_incognito() {
                     self.fetch_extensions(profile);

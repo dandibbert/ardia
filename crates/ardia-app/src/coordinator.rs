@@ -251,6 +251,7 @@ pub struct Bridge {
     pub site: crate::site::SiteBook,
     pub translate: crate::translate::TranslateBook,
     pub blocker: crate::content_blocker::BlockerBook,
+    pub little_ardia_link: crate::little_ardia_link::LittleArdiaLinkBook,
     pub devtools_open: HashSet<TabId>,
     pub closing_windows: HashMap<EngineWindowId, crate::counted::Token>,
     pub closing_tabs: HashSet<EngineTabId>,

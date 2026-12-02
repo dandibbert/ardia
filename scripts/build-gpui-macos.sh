@@ -285,6 +285,7 @@ ubo_vendor="$target_dir/gpui-ubo"
 ubol_vendor="$target_dir/gpui-ubol-webkit"
 hsts_vendor="$target_dir/gpui-hsts-preload"
 ubo_settings="$crate/resources/extensions/ublock-lite-settings"
+little_ardia_menu="$repo/packages/ardiacore/extensions/little-ardia-link-menu"
 
 run() {
   if [[ $dry -eq 1 ]]; then
@@ -486,11 +487,20 @@ embed_ublock() {
   rsync -a --delete "$ubo_settings/" "$extensions/ublock-lite-settings/"
 }
 
+embed_little_ardia_link_menu() {
+  [[ -f "$little_ardia_menu/manifest.json" ]] || return 0
+  local extensions="$contents/Resources/Extensions"
+  mkdir -p "$extensions"
+  rsync -a --delete "$little_ardia_menu/" "$extensions/little-ardia-link-menu/"
+}
+
 if [[ $dry -eq 1 ]]; then
   run env UBO_VENDOR_DIR="$ubo_vendor" bash "$crate/resources/ubo.sh"
   run rsync -a --delete "$ubo_vendor/ubo/ext/" "$contents/Resources/Extensions/ublock/"
+  run rsync -a --delete "$little_ardia_menu/" "$contents/Resources/Extensions/little-ardia-link-menu/"
 else
   embed_ublock
+  embed_little_ardia_link_menu
 fi
 
 if [[ $bundle_framework -eq 1 ]]; then
