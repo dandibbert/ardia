@@ -1486,8 +1486,8 @@
     },
     "shell": {
       "kind": "module",
-      "package": "packages/shell",
-      "types": "packages/shell/src/generated/native.ts",
+      "package": "packages/demo-shell",
+      "types": "packages/demo-shell/src/generated/native.ts",
       "sha256": {
         "types": "60a27dd3d832c0d2bf8649b2e4307e98df35e28e4ac5b24c38787a093fc2c1b9"
       },

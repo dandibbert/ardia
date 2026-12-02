@@ -10,7 +10,6 @@ use ardia_state::model::TabLayout;
 use ardia_state::settings::{Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, ProfileId};
-use ardia_theme::ProfileTheme;
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::*, rgb,
@@ -1234,18 +1233,12 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let Some(profile_id) = selected_profile(view) else {
         return div().into_any_element();
     };
-    let Some(profile) = view.state.profile(profile_id.as_str()) else {
+    let Some(target) =
+        te::ThemeTarget::from_state(&view.state, &profile_id, view.look.system_dark())
+    else {
         return div().into_any_element();
     };
-    let preset = profile.color.preset();
-    let target = te::ThemeTarget {
-        profile: profile_id.clone(),
-        stored: profile.theme.clone(),
-        original: ProfileTheme::starting(preset.spec().swatch),
-        preset,
-        follows_app: view.state.settings.spaces_follow_appearance,
-        app_dark: p.dark,
-    };
+    let preset = target.preset;
     let detail = target.detail();
     let chosen = Some(preset);
     let edited = target
@@ -1339,7 +1332,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .child(div().flex_none().child({
                     let emit = view.emit.clone();
                     let host = view.host.clone();
-                    let profile = profile_id.clone();
+                    let profile = profile_id;
                     PushButton::new("theme-import-arc", "Import from Arc…", &p).on_click(
                         move |_, window, cx| {
                             te::import_from_arc(
@@ -2496,7 +2489,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .flex_wrap()
         .gap_x(px(6.))
         .gap_y(px(10.))
-        .children(view.host.app_icons().into_iter().map(|choice| {
+        .children(view.app_icons().iter().map(|choice| {
             let selected = current.as_deref() == Some(choice.id.as_str());
             let label = SharedString::from(if choice.flat {
                 format!("{}, flat", choice.name)
@@ -2526,7 +2519,6 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     div()
                         .size(px(APP_ICON_CARD))
                         .rounded(px(16.))
-                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2542,6 +2534,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                         .children(
                             choice
                                 .preview
+                                .clone()
                                 .map(|image| gpui::img(image).size(px(APP_ICON_SIZE))),
                         ),
                 )
@@ -2558,7 +2551,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 .text_size(px(crate::primitives::tokens::type_size::small()))
                                 .text_color(if selected { p.text } else { p.text_secondary })
                                 .truncate()
-                                .child(choice.name),
+                                .child(choice.name.clone()),
                         ),
                 )
         }))
