@@ -463,3 +463,29 @@ fn clicking_calc_and_command_rows_in_little_ardias_dropdown_uses_panel_outcomes(
         "clicking a command row does not navigate"
     );
 }
+
+#[gpui::test]
+fn the_window_title_names_the_shown_page(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let (handle, tab) = little_ardia(cx, &host, false);
+    host.store()
+        .dispatch(Action::UpdatePage {
+            tab,
+            update: ardia_state::PageUpdate {
+                title: Some("A story worth reading".to_owned()),
+                ..ardia_state::PageUpdate::default()
+            },
+        })
+        .expect("titled");
+    handle
+        .update(cx, |_, window, _| window.refresh())
+        .expect("open");
+    cx.run_until_parked();
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    assert_eq!(
+        visual.window_title().as_deref(),
+        Some("A story worth reading"),
+        "Mission Control and the Window menu name a Little Ardia window by its page"
+    );
+}
