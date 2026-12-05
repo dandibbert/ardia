@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::content::toolbar::is_new_tab_page;
-use crate::content::web_slot::{SlotCorners, web_slot};
+use crate::content::web_slot::{PageSlots, SlotCorners, web_slot};
 use crate::host::UiHost;
 use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
@@ -1208,6 +1208,7 @@ impl LittleArdiaWindowView {
                 panel_open: self.panel.is_open(),
             },
         );
+        let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let content = match &active {
             Some(tab) => web_slot(
                 &chrome,
@@ -1219,6 +1220,7 @@ impl LittleArdiaWindowView {
                     top: card_top_radius,
                     bottom: card_bottom_radius,
                 },
+                page_slots.as_ref(),
             ),
             None => div().into_any_element(),
         };
