@@ -1,11 +1,14 @@
 pub mod backdrop;
 pub mod backdrop_fallback;
 pub mod browser_window;
+pub mod caption_buttons;
 pub mod capture;
 pub mod chrome;
 pub mod command_home;
 pub mod commands;
+pub mod dock_rails;
 pub mod forget;
+pub mod fresh_tab;
 pub mod frozen_page;
 pub mod full_screen_restore;
 pub mod hover_hold;
@@ -26,6 +29,7 @@ pub mod slide_frames;
 pub mod swipe_overlay;
 pub mod swipe_tracker;
 pub mod switch_hold;
+pub mod viewports;
 
 use std::collections::HashMap;
 

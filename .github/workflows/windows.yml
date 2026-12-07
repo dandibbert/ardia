@@ -24,6 +24,7 @@ on:
       - "packages/core-rs/crates/ardia-crypto/**"
       - "packages/core-rs/crates/ardia-update-core/**"
       - "packages/core-rs/crates/ardia-update-verify/**"
+      - "packages/plugin-broker/**"
       - "scripts/windows/**"
       - ".github/workflows/windows.yml"
       - ".github/actions/rust-env/**"
@@ -218,35 +219,71 @@ jobs:
       - id: env
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-win-app-v2-${{ env.SLUG }}
-          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          cache_prefix: gpui-win-app-v3-${{ env.SLUG }}
+          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packages/plugin-broker/Cargo.lock') }}
+          cache_path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            packages/plugin-broker/target
           target: ${{ env.TARGET }}
+          use_lld: "true"
       - id: verify-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: packages/core-rs/target
           key: gpui-win-verify-v1-${{ env.SLUG }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock') }}
           restore-keys: gpui-win-verify-v1-${{ env.SLUG }}-
-      - name: Build ArdiaApp.dll
+      - name: Build ArdiaApp.dll, plugin host, update verifier and fetch engine
+        id: build
         shell: bash
         env:
           ARDIA_RELEASE_VERSION: ${{ env.VERSION }}
-        run: cargo build --locked --release -p ardia-app-host --target "$TARGET"
-      - name: Build the update verifier
-        shell: pwsh
-        run: scripts/windows/update-verify.ps1 -Cpu $env:SLUG -Out "${{ runner.temp }}/update-verify"
-      - name: Fetch the Windows engine
-        id: engine
-        if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        shell: pwsh
-        env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/windows/fetch-engine.ps1 -Cpu $env:SLUG -Out "${{ runner.temp }}/engine"
+          FETCH_ENGINE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/win-build"
+          mkdir -p "$work"
+          cargo build --locked --release -p ardia-app-host --target "$TARGET" >"$work/app.log" 2>&1 &
+          app_pid=$!
+          RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --manifest-path packages/plugin-broker/Cargo.toml -p ardia-plugin-host --target "$TARGET" >"$work/host.log" 2>&1 &
+          host_pid=$!
+          pwsh -NoProfile -File scripts/windows/update-verify.ps1 -Cpu "$SLUG" -Out "$RUNNER_TEMP/update-verify" >"$work/verify.log" 2>&1 &
+          verify_pid=$!
+          engine_pid=""
+          if [ "$FETCH_ENGINE" = true ]; then
+            pwsh -NoProfile -File scripts/windows/fetch-engine.ps1 -Cpu "$SLUG" -Out "$RUNNER_TEMP/engine" >"$work/engine.log" 2>&1 &
+            engine_pid=$!
+          fi
+          failed=0
+          for entry in "app:$app_pid" "host:$host_pid" "verify:$verify_pid"; do
+            name=${entry%%:*}
+            pid=${entry#*:}
+            rc=0
+            wait "$pid" || rc=$?
+            echo "::group::$name"
+            cat "$work/$name.log"
+            echo "::endgroup::"
+            [ "$rc" = 0 ] || failed=1
+          done
+          engine_ok=false
+          if [ -n "$engine_pid" ]; then
+            rc=0
+            wait "$engine_pid" || rc=$?
+            echo "::group::engine"
+            cat "$work/engine.log"
+            echo "::endgroup::"
+            if [ "$rc" = 0 ]; then engine_ok=true; else failed=1; fi
+          fi
+          echo "engine_ok=$engine_ok" >> "$GITHUB_OUTPUT"
+          [ "$failed" = 0 ]
       - name: Assemble the shippable GPUI Windows app
         id: assemble
-        if: ${{ !cancelled() && steps.engine.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outputs.engine_ok == 'true' }}
         shell: pwsh
-        run: scripts/windows/assemble-gpui.ps1 -Engine "${{ runner.temp }}/engine" -AppDll "target/$env:TARGET/release/ardia_app_host.dll" -UboDir "${{ steps.ubo.outputs.ext_dir }}" -UpdateVerify "${{ runner.temp }}/update-verify/ardia-update-verify.exe" -Out "${{ runner.temp }}/ArdiaGPUI" -Shippable -Version $env:VERSION -Build $env:BUILD
+        run: scripts/windows/assemble-gpui.ps1 -Engine "${{ runner.temp }}/engine" -AppDll "target/$env:TARGET/release/ardia_app_host.dll" -UboDir "${{ steps.ubo.outputs.ext_dir }}" -UpdateVerify "${{ runner.temp }}/update-verify/ardia-update-verify.exe" -PluginHost "packages/plugin-broker/target/$env:TARGET/release/ardia-plugin-host.exe" -Out "${{ runner.temp }}/ArdiaGPUI" -Shippable -Version $env:VERSION -Build $env:BUILD
       - name: Verify every DLL dependency
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
         shell: pwsh
@@ -265,11 +302,29 @@ jobs:
             if (Test-Path "${{ runner.temp }}/smoke-gpui/smoke-gpui.md") { Get-Content "${{ runner.temp }}/smoke-gpui/smoke-gpui.md" >> $env:GITHUB_STEP_SUMMARY }
           }
           exit $code
+      - name: Peek opens from real Shift and Alt clicks on Windows
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.SMOKE == 'true' }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $code = 1
+          try {
+            scripts/windows/peek-clicks-gpui.ps1 -App "${{ runner.temp }}/ArdiaGPUI" -Out "${{ runner.temp }}/peek-clicks"
+            $code = $LASTEXITCODE
+          } finally {
+            if (Test-Path "${{ runner.temp }}/peek-clicks/peek-clicks.md") { Get-Content "${{ runner.temp }}/peek-clicks/peek-clicks.md" >> $env:GITHUB_STEP_SUMMARY }
+          }
+          exit $code
       - name: Make the GPUI installer
         id: installer
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.FULL == 'true' }}
         shell: pwsh
-        run: scripts/windows/make-installer.ps1 -Source "${{ runner.temp }}/ArdiaGPUI" -Out "${{ runner.temp }}/installer-gpui" -Cpu $env:SLUG -Version $env:VERSION
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $installerParams = @{ Source = "${{ runner.temp }}/ArdiaGPUI"; Out = "${{ runner.temp }}/installer-gpui"; Cpu = $env:SLUG; Version = $env:VERSION }
+          if (-not $env:RELEASE_VERSION) { $installerParams.FastCompression = $true }
+          scripts/windows/make-installer.ps1 @installerParams
       - name: Install and uninstall the GPUI build
         id: installer-check
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
@@ -284,6 +339,13 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
+          cache_path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            packages/plugin-broker/target
       - if: ${{ success() && steps.verify-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -315,6 +377,17 @@ jobs:
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
             ${{ runner.temp }}/smoke-gpui/scratch-data/session.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - if: ${{ always() && env.SMOKE == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: peek-clicks-windows-${{ env.SLUG }}
+          path: |
+            ${{ runner.temp }}/peek-clicks/peek-clicks.md
+            ${{ runner.temp }}/peek-clicks/stdout.log
+            ${{ runner.temp }}/peek-clicks/stderr.log
+            ${{ runner.temp }}/peek-clicks/launch.log
           if-no-files-found: ignore
           retention-days: 14
 

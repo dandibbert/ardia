@@ -82,6 +82,25 @@ impl AppCoordinator {
             .clone()
     }
 
+    fn finish_little_ardia_link_load(
+        &self,
+        profile: &ProfileId,
+        id: EngineProfileId,
+        answer: ardia_engine::EngineResult<Option<String>>,
+    ) {
+        match answer {
+            Ok(Some(loaded)) if !loaded.is_empty() => {
+                self.bridge.lock().little_ardia_link.loaded.insert(id);
+            }
+            Ok(_) => {
+                log::warn!("[little-ardia-link] component load returned no extension id");
+            }
+            Err(problem) => {
+                log::warn!("[little-ardia-link] component load failed for {profile}: {problem}");
+            }
+        }
+    }
+
     pub(crate) fn little_ardia_link_profile_loaded(
         &self,
         profile: &ProfileId,
@@ -99,17 +118,19 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        match engine.load_component_extension(id, &path.to_string_lossy()) {
-            Ok(Some(loaded)) if !loaded.is_empty() => {
-                self.bridge.lock().little_ardia_link.loaded.insert(id);
-            }
-            Ok(_) => {
-                log::warn!("[little-ardia-link] component load returned no extension id");
-            }
-            Err(problem) => {
-                log::warn!("[little-ardia-link] component load failed for {profile}: {problem}");
-            }
+        let mut reply = engine.load_component_extension(id, &path.to_string_lossy());
+        if let Some(answer) = reply.try_take() {
+            self.finish_little_ardia_link_load(profile, id, answer);
+            return;
         }
+        let me = self.weak();
+        let profile = profile.clone();
+        self.spawn(async move {
+            let answer = reply.await;
+            if let Some(me) = me.upgrade() {
+                me.finish_little_ardia_link_load(&profile, id, answer);
+            }
+        });
     }
 
     pub(crate) fn handle_little_ardia_link_tab(

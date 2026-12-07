@@ -20,6 +20,40 @@ pub fn set_fraud_warnings(on: bool) -> bool {
     changed
 }
 
+static DEFAULT_ZOOM: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1.0f64.to_bits());
+
+pub fn default_zoom() -> f64 {
+    f64::from_bits(DEFAULT_ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn set_default_zoom(zoom: f64) -> bool {
+    if !zoom.is_finite() || zoom <= 0.0 {
+        return false;
+    }
+    let changed =
+        DEFAULT_ZOOM.swap(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed) != zoom.to_bits();
+    #[cfg(target_os = "macos")]
+    if changed {
+        mac::follow_default_zoom(zoom);
+    }
+    changed
+}
+
+pub fn opening_zoom(stored: Option<f64>, carried: f64, default: f64) -> (f64, bool) {
+    if let Some(stored) = stored {
+        return (stored, false);
+    }
+    if carried.is_finite() && carried > 0.0 && (carried - default).abs() >= 0.001 {
+        return (carried, true);
+    }
+    (default, false)
+}
+
+pub fn without_default_zooms<K>(zooms: &mut std::collections::HashMap<K, f64>, default: f64) {
+    zooms.retain(|_, kept| (*kept - default).abs() >= 0.001);
+}
+
 #[derive(Clone)]
 pub struct PageSpec {
     pub tab: TabId,
@@ -42,6 +76,7 @@ pub fn next_generation() -> u64 {
 }
 
 pub type Evaluated = Box<dyn FnOnce(Option<String>) + Send>;
+pub type Pictured = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 
 pub const FALLBACK_SAFARI_VERSION: &str = "18.6";
 pub const EVALUATE_TIMEOUT_MS: u32 = 3000;
@@ -338,17 +373,21 @@ mod mac {
         AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
         msg_send, sel,
     };
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSResponder, NSView};
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType,
+        NSImage, NSResponder, NSView,
+    };
     use objc2_foundation::{
-        NSDictionary, NSError, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID,
+        NSDictionary, NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+        NSUUID,
     };
     use objc2_web_kit::{
         WKAudiovisualMediaTypes, WKContentMode, WKContentWorld, WKFindConfiguration, WKFindResult,
         WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
         WKNavigationDelegate, WKNavigationType, WKPreferences, WKScriptMessage,
-        WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKUserScript,
-        WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
-        WKWebsiteDataStore, WKWindowFeatures,
+        WKScriptMessageHandler, WKSnapshotConfiguration, WKUIDelegate, WKUserContentController,
+        WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+        WKWebpagePreferences, WKWebsiteDataStore, WKWindowFeatures,
     };
 
     use super::super::{WebKitEvent, WebKitNavigation, WebKitSink, next_zoom};
@@ -796,7 +835,23 @@ mod mac {
 
             #[unsafe(method(ardiaShowNextDialog))]
             fn show_next_dialog_now(&self) {
-                show_next_dialog(self);
+                show_next_dialog_later(self);
+            }
+
+            #[unsafe(method(ardiaAnswerDialog:))]
+            fn answer_dialog_button(&self, sender: &AnyObject) {
+                let response: isize = unsafe { msg_send![sender, tag] };
+                answer_dialog_from(self, sender, response);
+            }
+
+            #[unsafe(method(control:textView:doCommandBySelector:))]
+            fn dialog_field_command_now(
+                &self,
+                control: &AnyObject,
+                _view: &AnyObject,
+                command: Sel,
+            ) -> Bool {
+                Bool::new(dialog_field_command(self, control, command))
             }
 
             #[unsafe(method(ardiaSaveHistory))]
@@ -1058,6 +1113,7 @@ mod mac {
                 let zoom = stored_zoom(&profile, &host);
                 if (unsafe { web.pageZoom() } - zoom).abs() > 0.001 {
                     unsafe { web.setPageZoom(zoom) };
+                    self.emit(WebKitEvent::Zoom(zoom));
                 }
             }
             self.ivars().find.borrow_mut().active = 0;
@@ -1541,13 +1597,16 @@ mod mac {
         }
     }
 
-    fn stored_zoom(profile: &str, host: &str) -> f64 {
+    fn stored_override(profile: &str, host: &str) -> Option<f64> {
         ZOOMS.with(|z| {
             z.borrow()
                 .get(&(profile.to_owned(), host.to_owned()))
                 .copied()
-                .unwrap_or(1.0)
         })
+    }
+
+    fn stored_zoom(profile: &str, host: &str) -> f64 {
+        stored_override(profile, host).unwrap_or_else(super::default_zoom)
     }
 
     fn store_zoom(profile: &str, host: &str, zoom: f64) {
@@ -1557,7 +1616,7 @@ mod mac {
         ZOOMS.with(|z| {
             let mut z = z.borrow_mut();
             let key = (profile.to_owned(), host.to_owned());
-            if (zoom - 1.0).abs() < 0.001 {
+            if (zoom - super::default_zoom()).abs() < 0.001 {
                 z.remove(&key);
             } else {
                 z.insert(key, zoom);
@@ -1798,8 +1857,20 @@ mod mac {
                 hit
             }
 
+            #[unsafe(method(becomeFirstResponder))]
+            fn become_first_responder(&self) -> Bool {
+                let became: Bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                if became.as_bool() {
+                    dialog_takes_focus_from(self);
+                }
+                became
+            }
+
             #[unsafe(method(keyDown:))]
             fn key_down(&self, event: &NSEvent) {
+                if dialog_takes_key(self, event) {
+                    return;
+                }
                 let key = self as *const Self as usize;
                 let plain = event_is_plain_escape(event);
                 PLAIN_ESCAPE_PENDING.with(|pending| {
@@ -1817,6 +1888,9 @@ mod mac {
 
             #[unsafe(method(performKeyEquivalent:))]
             fn perform_key_equivalent(&self, event: &NSEvent) -> Bool {
+                if dialog_holds_keys(self) {
+                    return Bool::NO;
+                }
                 if !event_is_plain_escape(event) {
                     let key = self as *const Self as usize;
                     PLAIN_ESCAPE_PENDING.with(|pending| {
@@ -1833,6 +1907,36 @@ mod mac {
                     pending.borrow_mut().remove(&key);
                 });
                 unsafe { msg_send![super(self), resignFirstResponder] }
+            }
+
+            #[unsafe(method_id(accessibilityAttributeValue:))]
+            fn accessibility_attribute_value(
+                &self,
+                attribute: &NSString,
+            ) -> Option<Retained<AnyObject>> {
+                let base: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![super(self), accessibilityAttributeValue: attribute] };
+                if attribute.to_string() == "AXChildren" {
+                    dialog_accessibility_children(self, base)
+                } else {
+                    base
+                }
+            }
+
+            #[unsafe(method_id(accessibilityFocusedUIElement))]
+            fn accessibility_focused_element(&self) -> Option<Retained<AnyObject>> {
+                match dialog_accessibility_focus(self) {
+                    Some(focused) => Some(focused),
+                    None => unsafe { msg_send![super(self), accessibilityFocusedUIElement] },
+                }
+            }
+
+            #[unsafe(method_id(accessibilityHitTest:))]
+            fn accessibility_hit_test(&self, point: NSPoint) -> Option<Retained<AnyObject>> {
+                match dialog_accessibility_hit(self, point) {
+                    Some(hit) => Some(hit),
+                    None => unsafe { msg_send![super(self), accessibilityHitTest: point] },
+                }
             }
 
             #[unsafe(method(cancelOperation:))]
@@ -2217,9 +2321,17 @@ mod mac {
         prepare(&web, &delegate, spec.inspectable && !spec.private);
         apply_mute(&web, spec.muted);
         let host = host_of(&spec.url);
-        if spec.zoom.is_finite() && spec.zoom > 0.0 {
-            store_zoom(&spec.profile, &host, spec.zoom);
-            unsafe { web.setPageZoom(spec.zoom) };
+        let (zoom, carried) = super::opening_zoom(
+            stored_override(&spec.profile, &host),
+            spec.zoom,
+            super::default_zoom(),
+        );
+        if carried {
+            store_zoom(&spec.profile, &host, zoom);
+        }
+        unsafe { web.setPageZoom(zoom) };
+        if (zoom - spec.zoom).abs() > 0.001 {
+            delegate.emit(WebKitEvent::Zoom(zoom));
         }
         let restored = restore_history(&web, &delegate, &spec);
         let handle = handle_of(&web);
@@ -2688,6 +2800,7 @@ mod mac {
 
     pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
         let page = PAGES.with(|pages| pages.borrow_mut().remove(tab))?;
+        retire_dialogs(&page.delegate);
         forget_external_asks_for_delegate(&page.delegate);
         *page.delegate.ivars().sink.borrow_mut() = None;
         let handle = handle_of(&page.web);
@@ -2726,19 +2839,35 @@ mod mac {
     }
 
     pub fn load(tab: &TabId, url: &str) {
-        with_page(tab, |page| start_loading(&page.web, url));
+        with_page(tab, |page| {
+            if !url.is_empty() && NSURL::URLWithString(&NSString::from_str(url)).is_some() {
+                cancel_dialogs(&page.delegate);
+            }
+            start_loading(&page.web, url);
+        });
     }
 
     pub fn go_back(tab: &TabId) {
-        with_page(tab, |page| unsafe { page.web.goBack() });
+        with_page(tab, |page| unsafe {
+            if page.web.canGoBack() {
+                cancel_dialogs(&page.delegate);
+            }
+            page.web.goBack();
+        });
     }
 
     pub fn go_forward(tab: &TabId) {
-        with_page(tab, |page| unsafe { page.web.goForward() });
+        with_page(tab, |page| unsafe {
+            if page.web.canGoForward() {
+                cancel_dialogs(&page.delegate);
+            }
+            page.web.goForward();
+        });
     }
 
     pub fn reload(tab: &TabId, ignore_cache: bool) {
         with_page(tab, |page| unsafe {
+            cancel_dialogs(&page.delegate);
             if reload_error(&page.delegate, &page.web) {
                 return;
             }
@@ -2769,7 +2898,11 @@ mod mac {
             if direction == 0 {
                 let _: () = unsafe { msg_send![&*page.web, setMagnification: 1.0f64] };
             }
-            let next = next_zoom(unsafe { page.web.pageZoom() }, direction);
+            let next = if direction == 0 {
+                super::default_zoom()
+            } else {
+                next_zoom(unsafe { page.web.pageZoom() }, direction)
+            };
             apply_zoom(page, next);
         });
     }
@@ -2993,6 +3126,50 @@ mod mac {
         }
     }
 
+    pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
+        let Some(web) = with_page(tab, |p| p.web.clone()) else {
+            done(None);
+            return;
+        };
+        let Some(mtm) = MainThreadMarker::new() else {
+            done(None);
+            return;
+        };
+        let size = web.bounds().size;
+        let width = (size.width * scale).round();
+        let drawable = size.width.is_finite() && size.height.is_finite() && size.height >= 1.0;
+        if !drawable || !width.is_finite() || width < 1.0 || !shown_in_window(tab) {
+            done(None);
+            return;
+        }
+        let slot = Cell::new(Some(done));
+        let carried = crate::counted::carried();
+        let reply = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
+            let _counting = carried.enter();
+            let bytes = unsafe { image.as_ref() }.and_then(picture_jpeg);
+            if let Some(done) = slot.take() {
+                done(bytes);
+            }
+        });
+        unsafe {
+            let configuration = WKSnapshotConfiguration::new(mtm);
+            configuration.setSnapshotWidth(Some(&NSNumber::new_f64(width)));
+            web.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &reply);
+        }
+    }
+
+    fn picture_jpeg(image: &NSImage) -> Option<Vec<u8>> {
+        let tiff = image.TIFFRepresentation()?;
+        let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
+        let jpeg = unsafe {
+            bitmap.representationUsingType_properties(
+                NSBitmapImageFileType::JPEG,
+                &NSDictionary::new(),
+            )
+        }?;
+        Some(jpeg.to_vec())
+    }
+
     pub fn set_visible(tab: &TabId, visible: bool) {
         with_page(tab, |page| page.web.setHidden(!visible));
     }
@@ -3022,6 +3199,9 @@ mod mac {
 
     pub fn focus(tab: &TabId) -> Option<bool> {
         with_page(tab, |page| unsafe {
+            if focus_dialog(&page.delegate) {
+                return Some(true);
+            }
             let window: Option<Retained<AnyObject>> = msg_send![&*page.web, window];
             window.map(|window| -> bool { msg_send![&*window, makeFirstResponder: &*page.web] })
         })
@@ -3139,7 +3319,7 @@ mod mac {
         }));
         let since_ms = since_ms.filter(|ms| ms.is_finite() && *ms > 0.0);
         if history && !profile.contains('@') {
-            clear_history(profile, since_ms);
+            clear_history(profile, since_ms, clear_part(&join));
         }
         if site_data && !profile.contains('@') {
             crate::webkit::certs::forget_transport(
@@ -3172,6 +3352,24 @@ mod mac {
         store_zoom(profile, host, zoom);
     }
 
+    pub(super) fn follow_default_zoom(zoom: f64) {
+        ZOOMS.with(|z| super::without_default_zooms(&mut z.borrow_mut(), zoom));
+        PAGES.with(|pages| {
+            for page in pages.borrow().values() {
+                let host = host_of(&current_url(&page.web));
+                let profile = page.delegate.ivars().profile.borrow().clone();
+                let overridden = ZOOMS.with(|z| z.borrow().contains_key(&(profile, host.clone())));
+                if host.is_empty() || overridden {
+                    continue;
+                }
+                if (unsafe { page.web.pageZoom() } - zoom).abs() > 0.001 {
+                    unsafe { page.web.setPageZoom(zoom) };
+                    page.delegate.emit(WebKitEvent::Zoom(zoom));
+                }
+            }
+        });
+    }
+
     pub fn count() -> usize {
         PAGES.with(|pages| pages.borrow().len())
     }
@@ -3199,8 +3397,8 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub use mac::{
     adopt_held, close, count, drop_held, end_private_session, evaluate, find, focus, go_back,
-    go_forward, has, held_count, load, open, reload, set_muted, set_visible, set_zoom, stop,
-    stop_capture, stop_finding, view, zoom_step,
+    go_forward, has, held_count, load, open, picture, reload, set_muted, set_visible, set_zoom,
+    stop, stop_capture, stop_finding, view, zoom_step,
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
@@ -3384,6 +3582,11 @@ mod stub {
         done(None);
     }
 
+    pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
+        let _ = (tab, scale);
+        done(None);
+    }
+
     pub fn set_visible(tab: &TabId, visible: bool) {
         let _ = (tab, visible);
     }
@@ -3497,6 +3700,25 @@ pub fn profile_of(_: &TabId) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_opening_page_keeps_its_hosts_zoom_and_never_saves_an_untouched_one() {
+        assert_eq!(super::opening_zoom(Some(1.5), 1.0, 1.25), (1.5, false));
+        assert_eq!(super::opening_zoom(Some(1.5), 1.25, 1.25), (1.5, false));
+        assert_eq!(super::opening_zoom(None, 1.25, 1.25), (1.25, false));
+        assert_eq!(super::opening_zoom(None, 1.5, 1.25), (1.5, true));
+        assert_eq!(super::opening_zoom(None, f64::NAN, 1.25), (1.25, false));
+        assert_eq!(super::opening_zoom(None, 0.0, 1.25), (1.25, false));
+    }
+
+    #[test]
+    fn a_new_default_drops_only_the_site_zooms_that_match_it() {
+        let mut zooms = std::collections::HashMap::from([("a", 1.25), ("b", 1.5), ("c", 1.2504)]);
+        super::without_default_zooms(&mut zooms, 1.25);
+        let mut kept: Vec<_> = zooms.into_iter().collect();
+        kept.sort_by(|x, y| x.0.cmp(y.0));
+        assert_eq!(kept, [("b", 1.5)]);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn native_classes_match_their_protocols() {

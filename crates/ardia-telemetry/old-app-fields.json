@@ -157,14 +157,6 @@
    "token"
   ]
  },
- "js_stall": {
-  "from": [
-   "apps/browser/src/state/telemetry/jsStalls.ts"
-  ],
-  "fields": [
-   "*"
-  ]
- },
  "last_window_restored": {
   "from": [
    "apps/browser/src/state/windows/lastWindow.ts"
@@ -368,15 +360,6 @@
    "search_suggest_failed",
    "search_suggest_ok",
    "search_suggest_throttled"
-  ]
- },
- "perf_slow_switch": {
-  "from": [
-   "apps/browser/src/state/telemetry/journeys.ts"
-  ],
-  "fields": [
-   "journey",
-   "kind"
   ]
  },
  "pip_shown": {
@@ -719,7 +702,6 @@
    "after_closing_tab_picks_above",
    "after_closing_tab_picks_below",
    "after_closing_tab_picks_recent",
-   "agent_tabs_grouped",
    "approval_notices_deferred",
    "auto_hide_tabs_keys_changed",
    "auto_hide_tabs_keys_cleared",
@@ -806,12 +788,19 @@
    "cli_engine_dismiss_found",
    "cli_engine_hit_tests",
    "cli_engine_occluded_refs",
+   "cli_engine_probes_missed",
+   "cli_engine_probes_reused",
+   "cli_engine_quick_recheck_fallbacks",
+   "cli_engine_quick_rechecks",
    "cli_engine_refs_rebound",
    "cli_engine_refs_stale",
    "cli_engine_refused",
    "cli_engine_screenshots",
+   "cli_engine_screenshots_downscaled",
    "cli_engine_screenshots_failed",
    "cli_engine_screenshots_hidden",
+   "cli_engine_screenshots_instant",
+   "cli_engine_screenshots_instant_fallbacks",
    "cli_engine_session_commands",
    "cli_engine_session_events",
    "cli_engine_session_events_cut",
@@ -1077,7 +1066,6 @@
    "little_ardia_returns_to_app",
    "little_ardia_swipe_close_cancels",
    "little_ardia_swipe_closes",
-   "little_ardia_unanswered_closes",
    "live_completed_tabs_closed",
    "live_folder_color_picks",
    "live_folder_warning_resolves",

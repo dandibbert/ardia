@@ -1,1 +1,0 @@
-Counts Little Ardia window closes where the React Native JS bridge did not answer in time. GPUI handles window closes synchronously in Rust.

@@ -25,6 +25,11 @@ UPDATE_HELPER = REPO / 'scripts/linux/ardia-update'
 UPDATE_KEY = REPO / 'scripts/linux/linux-update.pem'
 APP_LIBRARY_NAME = 'libardia_app.so'
 PLUGIN_HOST_NAME = 'ardia-plugin-host'
+BROWSER_NAME = linux_formats.BROWSER_NAME
+ENGINE_BROWSER_NAME = 'chrome'
+PRE_RENAME_BROWSER_NAME = 'chrome'
+PRE_RENAME_BROWSER_SHIM = '#!/bin/sh\nexec "$(dirname -- "$(readlink -f -- "$0")")/' + BROWSER_NAME + '" "$@"\n'
+HAND_OFF_MARKER = b'Ardia hand-off: '
 LEGACY_UI_DIR = 'ardia-ui'
 UPDATE_VERIFY_TARGET = 'x86_64-unknown-linux-musl'
 ELF_IDENT_64_LE_V1 = b'\x7fELF\x02\x01\x01'
@@ -189,7 +194,18 @@ def check_plugin_launcher(path, require_executable=True):
         raise ValueError(f'{path} {problem}')
 
 
-def package(output, app_lib, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, update_verify=None, rpm=None, plugin_host=None, plugin_launcher=None, xz_level=6):
+def carries_hand_off(engine):
+    overlap = len(HAND_OFF_MARKER) - 1
+    tail = b''
+    with open(engine, 'rb') as stream:
+        while chunk := stream.read(1 << 20):
+            if HAND_OFF_MARKER in tail + chunk:
+                return True
+            tail = chunk[-overlap:]
+    return False
+
+
+def package(output, app_lib, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, update_verify=None, rpm=None, flatpak=None, plugin_host=None, plugin_launcher=None, xz_level=6):
     if version is not None:
         check_version(version)
     if deb is not None:
@@ -203,6 +219,10 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
     if rpm is not None:
         if version is None:
             raise ValueError('a package with an .rpm needs --version')
+        linux_formats.rpm_version(version)
+    if flatpak is not None:
+        if version is None:
+            raise ValueError('a package with a Flatpak needs --version')
         linux_formats.rpm_version(version)
     cli_digest = None
     if cli is not None:
@@ -221,9 +241,13 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
     glibc_baseline.check(app_lib)
     if plugin_host is not None:
         glibc_baseline.check(plugin_host)
-    if not os.access(output / 'chrome', os.X_OK):
-        raise ValueError('chrome is not executable')
-    for path in (destination, deb, appimage, rpm):
+    if not os.access(output / ENGINE_BROWSER_NAME, os.X_OK):
+        raise ValueError(f'{ENGINE_BROWSER_NAME} is not executable')
+    if not carries_hand_off(output / ENGINE_BROWSER_NAME):
+        raise ValueError(f'{ENGINE_BROWSER_NAME} has no second-launch hand-off, which a browser named {BROWSER_NAME} needs: '
+                         "Chromium's singleton only recognises a running browser named chrome")
+    runtime_files.check_shared_wayland(output)
+    for path in (destination, deb, appimage, rpm, flatpak):
         if path is not None and path.exists():
             raise ValueError(f'refusing to overwrite {path}')
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -234,6 +258,9 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
         runtime_files.copy(output, runtime)
         if (runtime / 'chrome_sandbox').is_file():
             (runtime / 'chrome_sandbox').rename(runtime / 'chrome-sandbox')
+        (runtime / ENGINE_BROWSER_NAME).rename(runtime / BROWSER_NAME)
+        (runtime / PRE_RENAME_BROWSER_NAME).write_text(PRE_RENAME_BROWSER_SHIM)
+        (runtime / PRE_RENAME_BROWSER_NAME).chmod(0o755)
         shutil.copyfile(app_lib, runtime / APP_LIBRARY_NAME)
         (runtime / APP_LIBRARY_NAME).chmod(0o755)
         if plugin_host is not None:
@@ -296,6 +323,8 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
             tasks.append((linux_formats.build_appimage, (root, appimage)))
         if rpm is not None:
             tasks.append((linux_formats.build_rpm, (root, rpm, version)))
+        if flatpak is not None:
+            tasks.append((linux_formats.build_flatpak_from_dir, (root, flatpak, version)))
         if len(tasks) == 1:
             tasks[0][0](*tasks[0][1])
         else:
@@ -344,6 +373,7 @@ def main():
     parser.add_argument('--plugin-launcher', type=pathlib.Path, help='the static x86_64 ardia-plugin-launcher to bundle in lib/ardia (required unless --without-plugin-launcher)')
     parser.add_argument('--without-plugin-launcher', action='store_true', help='build a package with no lib/ardia/ardia-plugin-launcher, where desktop plugins cannot run')
     parser.add_argument('--rpm', type=pathlib.Path, help='also build an .rpm at this path (rpmbuild; needs --version)')
+    parser.add_argument('--flatpak', type=pathlib.Path, help='also build a Flatpak bundle at this path (flatpak-builder; needs --version)')
     args = parser.parse_args()
     if args.plugin_launcher is None and not args.without_plugin_launcher:
         parser.error('a package needs --plugin-launcher (packages/plugin-broker/plugins.md says how to build it), or --without-plugin-launcher for one that runs no desktop plugins')
@@ -351,7 +381,7 @@ def main():
         parser.error('--plugin-launcher and --without-plugin-launcher contradict each other')
     if args.cli is not None and args.version is None:
         parser.error('--cli needs --version')
-    for flag in ('deb', 'rpm'):
+    for flag in ('deb', 'rpm', 'flatpak'):
         if getattr(args, flag) is not None and args.version is None:
             parser.error(f'--{flag} needs --version')
     try:
@@ -367,8 +397,9 @@ def main():
         if plugin_launcher is None:
             print('package.py: no --plugin-launcher, so this package has no lib/ardia/ardia-plugin-launcher and desktop plugins cannot run', file=sys.stderr)
         rpm = args.rpm.resolve() if args.rpm else None
+        flatpak = args.flatpak.resolve() if args.flatpak else None
         print(package(args.out.resolve(), args.app_lib.resolve(), args.destination.resolve(), blocker, args.version, cli, deb, appimage,
-                      update_verify=update_verify, rpm=rpm, plugin_host=plugin_host, plugin_launcher=plugin_launcher, xz_level=args.xz_level))
+                      update_verify=update_verify, rpm=rpm, flatpak=flatpak, plugin_host=plugin_host, plugin_launcher=plugin_launcher, xz_level=args.xz_level))
     except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

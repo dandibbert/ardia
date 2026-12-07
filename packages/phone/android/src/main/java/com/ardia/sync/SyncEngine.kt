@@ -66,9 +66,15 @@ interface RunningSync {
 
     fun wrapPasswordKey(public: java.security.PublicKey, binding: ByteArray): ByteArray?
 
+    fun sealPassword(password: CharArray, origin: String, username: String): String?
+
+    fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String, owner: String)
+
     fun cycle(local: LocalBrowsing, retiring: Boolean = false): CycleOutcome
 
     fun send(url: String, title: String, to: String, profileSyncId: String, key: String)
+
+    fun sendState(key: String): String? = null
 
     fun acknowledge(tabs: List<ReceivedTab>)
 
@@ -166,6 +172,19 @@ class SyncEngine(
         null
     }
 
+    override fun sealPassword(password: CharArray, origin: String, username: String): String? = try {
+        host.keys.sealPasswordChars(password, origin, username)
+    } catch (error: Exception) {
+        null
+    }
+
+    @Synchronized
+    override fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String, owner: String) {
+        checkLive()
+        load()
+        mutate("companionSaveLogin", syncJson.encodeToString(LoginSaveInput(profileSyncId, owner, origin, username, sealed)))
+    }
+
     @Synchronized
     override fun cycle(local: LocalBrowsing, retiring: Boolean): CycleOutcome {
         checkLive()
@@ -222,6 +241,14 @@ class SyncEngine(
         checkLive()
         load()
         mutate("companionSend", syncJson.encodeToString(SendInput(profileSyncId, key.lowercase(), url, title, to, now().toDouble())))
+    }
+
+    @Synchronized
+    override fun sendState(key: String): String? {
+        checkLive()
+        load()
+        val json = script.call(SharedScript.SYNC, "companionSendPublished", listOf(syncJson.encodeToString(SendStatusInput(key.lowercase()))))
+        return runCatching { syncJson.decodeFromString<SendPublished>(json).state }.getOrNull()
     }
 
     @Synchronized
@@ -418,6 +445,12 @@ private data class CycleOutput(
 private data class SendInput(val profile: String, val key: String, val u: String, val t: String, val to: String, val at: Double)
 
 @Serializable
+private data class SendStatusInput(val key: String)
+
+@Serializable
+private data class SendPublished(val published: Boolean = false, val state: String = "queued")
+
+@Serializable
 private data class AckInput(val items: List<Item>) {
     @Serializable
     data class Item(val profile: String, val key: String)
@@ -425,6 +458,9 @@ private data class AckInput(val items: List<Item>) {
 
 @Serializable
 private data class BookmarkInput(val profile: String, val key: String, val u: String, val t: String, val at: Double)
+
+@Serializable
+private data class LoginSaveInput(val profile: String, val owner: String, val origin: String, val username: String, val sealed: String)
 
 @Serializable
 private data class RemovalsInput(val items: List<Item>) {

@@ -7,6 +7,7 @@ import android.net.Uri
 import com.ardia.browser.NightShadeMode
 import com.ardia.browser.PageRequest
 import com.ardia.browser.PageZoom
+import com.ardia.browser.SiteStorage
 import com.ardia.browser.ReadableContentException
 import com.ardia.browser.WebsiteDataKind
 import expo.modules.interfaces.permissions.PermissionsStatus
@@ -141,6 +142,10 @@ class PageViewModule : Module() {
             )
         }
 
+        AsyncFunction("prepareNewPage") {
+            PhonePages.prepareNewPage()
+        }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("openPage") { pageId: String, setup: PageSetupRecord ->
             PhonePages.open(context, pageId, setup.url, setup.title, setup.isPrivate, setup.savedState)
             Unit
@@ -206,6 +211,11 @@ class PageViewModule : Module() {
             PagePrinting.print(activity, page).also { shown -> if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB print ${if (shown) "sheet shown" else "refused"} for page $pageId") }
         }.runOnQueue(Queues.MAIN)
 
+        AsyncFunction("addToHomeScreen") Coroutine { pageId: String, url: String ->
+            val page = withContext(Dispatchers.Main) { PhonePages.page(pageId) } ?: throw CodedException("ERR_NO_PAGE", "No page is open with id $pageId", null)
+            PageShortcuts.pin(context, page, url).also { asked -> if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB home screen shortcut ${if (asked) "requested" else "refused"} for page $pageId") }
+        }
+
         AsyncFunction("summarizePage") { pageId: String -> PhonePages.summarize(pageId) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("dismissPageSummaries") { -> PhonePages.dismissSummaries() }.runOnQueue(Queues.MAIN)
@@ -250,6 +260,7 @@ class PageViewModule : Module() {
         }
 
         Function("snapshotIsCurrent") { pageId: String -> PhonePages.snapshotIsCurrent(pageId) }
+        Function("snapshotUriIsCurrent") { pageId: String, uri: String -> PhonePages.snapshotIsCurrent(pageId, uri) }
 
         AsyncFunction("deleteSnapshots") { pageId: String ->
             PhonePages.engine(context)
@@ -276,6 +287,8 @@ class PageViewModule : Module() {
         AsyncFunction("mediaCommand") { pageId: String, command: String, seconds: Double? -> PhonePages.mediaCommand(pageId, command, seconds) }.runOnQueue(Queues.MAIN)
 
         Function("pictureInPictureSupported") { -> PictureInPicture.supported(context) }
+
+        Function("confirmsWebsiteDataDeletion") { -> SiteStorage.confirmsDeletion }
 
         AsyncFunction("setMediaSettings") { settings: Map<String, Any?> -> PhonePages.setMediaSettings(context, settings).also { PictureInPicture.settingsChanged() } }.runOnQueue(Queues.MAIN)
 

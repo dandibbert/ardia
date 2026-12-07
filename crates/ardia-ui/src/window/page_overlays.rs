@@ -28,7 +28,7 @@ use crate::primitives::icons::{Icon, icon};
 use crate::primitives::tokens::capsule;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
-use crate::window::layout::Rect;
+use crate::window::layout::{ChromeLayout, Rect};
 use crate::window::motion::{Curve, Motion};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -105,11 +105,45 @@ pub struct HistoryItem {
     pub offset: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HistoryMenu {
     pub tab: TabId,
     pub direction: HistoryDirection,
     pub items: Vec<HistoryItem>,
+    pub anchor: Option<Rect>,
+    pub placed_in: Option<HistoryPlacement>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HistoryPlacement {
+    pub settled: Option<Rect>,
+    pub live: Option<Rect>,
+    pub width: f32,
+}
+
+impl HistoryPlacement {
+    pub fn of(layout: &ChromeLayout) -> HistoryPlacement {
+        if layout.sidebar_shows_address() {
+            let settled = layout
+                .sidebar
+                .or(layout.peek.map(|_| layout.resting_peek()));
+            return HistoryPlacement {
+                settled,
+                live: layout.shown_sidebar(),
+                width: layout.width,
+            };
+        }
+        let bar = Some(Rect::new(layout.card.x, layout.card.y, 0.0, layout.toolbar));
+        HistoryPlacement {
+            settled: bar,
+            live: bar,
+            width: layout.width,
+        }
+    }
+
+    fn holds(&self, settled: &HistoryPlacement) -> bool {
+        self.settled == settled.settled && self.width == settled.width
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +157,7 @@ pub enum PaneOverlayMsg {
     ToggleHistory {
         tab: TabId,
         direction: HistoryDirection,
+        anchor: Option<Rect>,
     },
     PickHistory {
         index: usize,
@@ -811,6 +846,7 @@ pub struct PaneOverlays {
     status: StatusPresence,
     loading: LoadingPresence,
     history: Option<HistoryMenu>,
+    placement: Option<HistoryPlacement>,
     swipe: SwipeTrack,
     empty_cards: HashSet<TabId>,
     control: ControlPresence,
@@ -860,6 +896,27 @@ impl PaneOverlays {
         self.history.take().is_some()
     }
 
+    pub fn place_history(&mut self, placement: HistoryPlacement) -> bool {
+        self.placement = Some(placement);
+        let Some(menu) = self.history.as_mut().filter(|menu| menu.anchor.is_some()) else {
+            return false;
+        };
+        let Some(before) = menu.placed_in.replace(placement) else {
+            return false;
+        };
+        if !before.holds(&placement) {
+            self.history = None;
+            return true;
+        }
+        if let (Some(anchor), Some(from), Some(to)) =
+            (menu.anchor.as_mut(), before.live, placement.live)
+        {
+            anchor.x += to.x - from.x;
+            anchor.y += to.y - from.y;
+        }
+        false
+    }
+
     pub fn close_history_of(&mut self, tab: Option<&TabId>) -> bool {
         if self
             .history
@@ -882,7 +939,11 @@ impl PaneOverlays {
         now: Instant,
     ) -> Option<&'static str> {
         match msg {
-            PaneOverlayMsg::ToggleHistory { tab, direction } => {
+            PaneOverlayMsg::ToggleHistory {
+                tab,
+                direction,
+                anchor,
+            } => {
                 if self
                     .history
                     .as_ref()
@@ -898,6 +959,8 @@ impl PaneOverlays {
                         tab,
                         direction,
                         items,
+                        anchor,
+                        placed_in: self.placement,
                     });
                 }
             }
@@ -1044,24 +1107,70 @@ impl PaneOverlays {
         forward: f32,
     ) -> Option<AnyElement> {
         let menu = self.history.as_ref()?;
-        let want = if c.layout.toolbar > 0.0 {
-            under_button(match menu.direction {
-                HistoryDirection::Back => back,
-                HistoryDirection::Forward => forward,
-            })
-        } else if c.layout.trailing {
+        if let Some(anchor) = menu.anchor {
+            return Some(history_popover_below(c, menu, anchor));
+        }
+        if c.layout.toolbar > 0.0 {
+            return self.render_history_under(c, page, back, forward);
+        }
+        let want = if c.layout.trailing {
             f32::INFINITY
         } else {
             f32::NEG_INFINITY
         };
-        let left = fit_left(want, page.w, HISTORY_MENU_WIDTH);
-        Some(history_popover(
-            c,
-            menu,
-            page.x + left,
-            page.y + panel::POPOVER_MARGIN,
-        ))
+        Some(history_popover_in(c, menu, page, want))
     }
+
+    pub fn render_history_under(
+        &self,
+        c: &Chrome,
+        page: Rect,
+        back: f32,
+        forward: f32,
+    ) -> Option<AnyElement> {
+        let menu = self.history.as_ref()?;
+        let want = under_button(match menu.direction {
+            HistoryDirection::Back => back,
+            HistoryDirection::Forward => forward,
+        });
+        Some(history_popover_in(c, menu, page, want))
+    }
+}
+
+fn history_popover_in(c: &Chrome, menu: &HistoryMenu, page: Rect, want: f32) -> AnyElement {
+    let left = fit_left(want, page.w, HISTORY_MENU_WIDTH);
+    history_popover(
+        c,
+        menu,
+        history_rows_that_fit(page.h),
+        page.x + left,
+        page.y + panel::POPOVER_MARGIN,
+    )
+}
+
+fn history_popover_below(c: &Chrome, menu: &HistoryMenu, anchor: Rect) -> AnyElement {
+    let left = fit_left(
+        under_button(anchor.x + anchor.w / 2.0),
+        c.layout.width,
+        HISTORY_MENU_WIDTH,
+    );
+    let top = anchor.bottom();
+    history_popover(
+        c,
+        menu,
+        history_rows_that_fit(c.layout.height - top),
+        left,
+        top + panel::POPOVER_MARGIN,
+    )
+}
+
+fn history_rows_that_fit(height: f32) -> usize {
+    let frame = 2.0 * panel::POPOVER_MARGIN
+        + 2.0 * panel::LIST_PADDING
+        + 2.0 * panel::SEPARATOR_GAP
+        + HAIRLINE
+        + panel::ROW_HEIGHT;
+    ((height - frame) / panel::ROW_HEIGHT).floor().max(1.0) as usize
 }
 
 fn status_bubble(c: &Chrome, page: Rect, text: &str, at_top: bool, opacity: f32) -> AnyElement {
@@ -1462,14 +1571,20 @@ fn control_pill(
 
 fn history_open_mode(event: &ClickEvent) -> OpenMode {
     let modifiers = event.modifiers();
-    open_mode_for(modifiers.platform, modifiers.shift, modifiers.alt, false)
+    open_mode_for(
+        crate::keybindings::primary_held(&modifiers),
+        modifiers.shift,
+        modifiers.alt,
+        false,
+    )
 }
 
-fn history_popover(c: &Chrome, menu: &HistoryMenu, left: f32, top: f32) -> AnyElement {
+fn history_popover(c: &Chrome, menu: &HistoryMenu, fits: usize, left: f32, top: f32) -> AnyElement {
     let p = *c.p;
     let profile = c.window.profile_id.clone();
     let history = c.state.history_of(&profile).cloned();
-    let rows = menu.items.iter().enumerate().map(|(index, item)| {
+    let shown = menu.items.iter().take(fits);
+    let rows = shown.enumerate().map(|(index, item)| {
         let favicon_url = history
             .as_ref()
             .and_then(|history| history.get(&item.url))
@@ -1536,7 +1651,7 @@ fn history_popover(c: &Chrome, menu: &HistoryMenu, left: f32, top: f32) -> AnyEl
                             Msg::PaneOverlay(PaneOverlayMsg::PickHistory {
                                 index,
                                 mode: open_mode_for(
-                                    modifiers.platform,
+                                    crate::keybindings::primary_held(&modifiers),
                                     modifiers.shift,
                                     modifiers.alt,
                                     true,
@@ -1655,6 +1770,7 @@ pub fn tab_swipe_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_state::model::EffectiveLayout;
 
     fn step(url: &str, title: &str, current: bool) -> NavigationStep {
         NavigationStep {
@@ -2260,5 +2376,79 @@ mod tests {
         assert!((light.status_text.a - 0xC7 as f32 / 255.0).abs() < 1e-4);
         assert_eq!(hud_radius(HudShape::Capsule, 28.0), 14.0);
         assert_eq!(hud_radius(HudShape::Tile, 22.0), radius::tile());
+    }
+
+    fn layout_of(kind: EffectiveLayout, dock: f32, peek: f32) -> ChromeLayout {
+        crate::window::layout::chrome_layout(crate::window::layout::LayoutInput {
+            width: 1200.0,
+            height: 800.0,
+            layout: kind,
+            inset: 9.0,
+            sidebar_width: 236.0,
+            trailing: false,
+            dock,
+            peek,
+            compact: false,
+            full_screen: false,
+            page_full_screen: false,
+            has_sidebar: true,
+            field_hidden: false,
+            window_radius: crate::window::layout::WINDOW_CORNER_RADIUS,
+            window_edge_radius: crate::window::layout::WINDOW_CORNER_RADIUS,
+        })
+    }
+
+    fn opened_in(placement: HistoryPlacement) -> PaneOverlays {
+        let mut overlays = PaneOverlays::default();
+        overlays.place_history(placement);
+        overlays.history = Some(HistoryMenu {
+            tab: TabId::from("tab"),
+            direction: HistoryDirection::Back,
+            items: Vec::new(),
+            anchor: Some(Rect::new(120.0, 20.0, 30.0, 30.0)),
+            placed_in: overlays.placement,
+        });
+        overlays
+    }
+
+    #[test]
+    fn a_toolbar_history_menu_ignores_a_floating_sidebar_and_closes_when_the_toolbar_folds() {
+        let hidden = layout_of(EffectiveLayout::Sidebar, 0.0, 0.0);
+        let floating = layout_of(EffectiveLayout::Sidebar, 0.0, 1.0);
+        let mut overlays = opened_in(HistoryPlacement::of(&hidden));
+        assert!(!overlays.place_history(HistoryPlacement::of(&floating)));
+        assert!(overlays.history_open());
+        let mut folded = floating;
+        folded.toolbar = 0.0;
+        assert!(overlays.place_history(HistoryPlacement::of(&folded)));
+        assert!(!overlays.history_open());
+    }
+
+    #[test]
+    fn a_sidebar_history_menu_follows_a_floating_sidebar_still_sliding_in() {
+        let sliding = layout_of(EffectiveLayout::ArcSidebar, 0.0, 0.5);
+        let out = layout_of(EffectiveLayout::ArcSidebar, 0.0, 1.0);
+        let moved = out.peek.expect("out").x - sliding.peek.expect("sliding").x;
+        assert!(moved > 0.0, "the floating sidebar is still sliding in");
+        let mut overlays = opened_in(HistoryPlacement::of(&sliding));
+        assert!(!overlays.place_history(HistoryPlacement::of(&out)));
+        let anchor = overlays
+            .history()
+            .and_then(|menu| menu.anchor)
+            .expect("open");
+        assert_eq!(anchor.x, 120.0 + moved);
+        let docked = layout_of(EffectiveLayout::ArcSidebar, 1.0, 0.0);
+        assert!(overlays.place_history(HistoryPlacement::of(&docked)));
+        assert!(!overlays.history_open());
+    }
+
+    #[test]
+    fn a_history_menu_closes_when_the_window_resizes_before_it_draws() {
+        let before = layout_of(EffectiveLayout::ArcSidebar, 1.0, 0.0);
+        let mut overlays = opened_in(HistoryPlacement::of(&before));
+        let mut wider = before;
+        wider.width += 100.0;
+        assert!(overlays.place_history(HistoryPlacement::of(&wider)));
+        assert!(!overlays.history_open());
     }
 }

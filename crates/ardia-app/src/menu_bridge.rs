@@ -12,6 +12,7 @@ use ardia_ui::{PageCommand, UiHost, UtilityWindowKind};
 use serde_json::Value;
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
+use crate::webkit::page_file::InspectorPanel;
 
 pub const IDC_VIEW_SOURCE: i32 = 35002;
 pub const IDC_PRINT: i32 = 35003;
@@ -329,21 +330,22 @@ impl AppCoordinator {
         let ran = Ok(CommandOutcome::Ran);
         let state = self.store().snapshot();
         let window = target_window.or_else(|| focused_window(&state));
-        let aimed_elsewhere = target_tab
-            .as_ref()
-            .filter(|aimed| {
-                window
-                    .as_ref()
-                    .and_then(|w| state.active_tab(w.as_str()))
-                    .is_none_or(|active| active.id != **aimed)
-            })
-            .cloned();
         let untargeted = target_tab.is_none();
         let peek_page = window
             .as_ref()
             .filter(|_| Command::from_key(command).is_some_and(|c| c.acts_on_peek()))
             .and_then(|w| state.shown_peek(w.as_str()))
             .map(|card| card.tab_id.clone());
+        let front_page = peek_page.clone().or_else(|| {
+            window
+                .as_ref()
+                .and_then(|w| state.active_tab(w.as_str()))
+                .map(|t| t.id.clone())
+        });
+        let aimed_elsewhere = target_tab
+            .as_ref()
+            .filter(|aimed| front_page.as_ref() != Some(*aimed))
+            .cloned();
         *on_peek = untargeted && peek_page.is_some();
         let tab = target_tab.or(peek_page).or_else(|| {
             window
@@ -375,6 +377,10 @@ impl AppCoordinator {
             "videoTour" => self.open_video_tour(run_window),
             "undo" => {
                 self.undo_or_reopen_closed_tab();
+                ran
+            }
+            "redo" => {
+                self.redo_or_close_reopened_tab();
                 ran
             }
             "openSettings" => {
@@ -795,6 +801,10 @@ impl AppCoordinator {
                 self.toggle_reader_in(&need_tab()?);
                 ran
             }
+            "captureVisiblePage" => {
+                self.capture_visible_page_in(&need_tab()?)?;
+                ran
+            }
             "captureFullPage" => {
                 self.capture_full_page_in(&need_tab()?);
                 ran
@@ -852,6 +862,10 @@ impl AppCoordinator {
             }
             "devTools" => {
                 let tab = need_tab()?;
+                if self.runs_in_webkit(&tab) {
+                    return crate::app_commands::show_web_inspector(&tab, InspectorPanel::Show)
+                        .map(|()| CommandOutcome::Ran);
+                }
                 let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&tab))
                 else {
                     return Err("the page isn't open in the engine".into());
@@ -1072,19 +1086,15 @@ pub mod native {
             .iter()
             .filter_map(|id| tree.get(id.as_str()))
             .map(|node| match node {
-                BookmarkNode::Url { id, title, url, .. } => MenuBookmark {
+                BookmarkNode::Url { id, url, .. } => MenuBookmark {
                     id: id.to_string(),
-                    title: if title.is_empty() {
-                        url.clone()
-                    } else {
-                        title.clone()
-                    },
+                    title: node.label().to_owned(),
                     url: Some(url.clone()),
                     children: None,
                 },
-                BookmarkNode::Folder { id, title, .. } => MenuBookmark {
+                BookmarkNode::Folder { id, .. } => MenuBookmark {
                     id: id.to_string(),
-                    title: title.clone(),
+                    title: node.label().to_owned(),
                     url: None,
                     children: Some(if depth < ardia_state::bookmarks::MAX_BOOKMARK_DEPTH {
                         menu_bookmark_rows(tree, id.as_str(), depth + 1)
@@ -1110,11 +1120,7 @@ pub mod native {
             .nodes()
             .filter_map(|node| match node {
                 BookmarkNode::Url {
-                    id,
-                    title,
-                    url,
-                    added_at,
-                    ..
+                    id, url, added_at, ..
                 } if tree
                     .ancestors(id.as_str())
                     .iter()
@@ -1124,11 +1130,7 @@ pub mod native {
                         *added_at,
                         MenuBookmark {
                             id: id.to_string(),
-                            title: if title.is_empty() {
-                                url.clone()
-                            } else {
-                                title.clone()
-                            },
+                            title: node.label().to_owned(),
                             url: Some(url.clone()),
                             children: None,
                         },
@@ -1339,13 +1341,18 @@ pub mod native {
 
     pub fn route_undo(bar: &mut MenuBar) {
         use ardia_engine::macos::menu::{CommandItem, MenuItem};
-        fn walk(items: &mut [MenuItem]) -> bool {
+        fn walk(items: &mut [MenuItem]) {
             for item in items {
                 match item {
-                    MenuItem::Standard(standard) if standard.action == "undo:" => {
+                    MenuItem::Standard(standard) => {
+                        let command = match standard.action.as_str() {
+                            "undo:" => "undo",
+                            "redo:" => "redo",
+                            _ => continue,
+                        };
                         *item = MenuItem::Command(CommandItem {
                             title: standard.title.clone(),
-                            command: "undo".to_owned(),
+                            command: command.to_owned(),
                             arg: None,
                             shortcut: standard.shortcut.clone(),
                             hidden: standard.hidden,
@@ -1353,22 +1360,14 @@ pub mod native {
                             enabled: true,
                             checked: false,
                         });
-                        return true;
                     }
-                    MenuItem::Submenu(menu) => {
-                        if walk(&mut menu.items) {
-                            return true;
-                        }
-                    }
+                    MenuItem::Submenu(menu) => walk(&mut menu.items),
                     _ => {}
                 }
             }
-            false
         }
         for menu in &mut bar.menus {
-            if walk(&mut menu.items) {
-                return;
-            }
+            walk(&mut menu.items);
         }
     }
 
@@ -1766,6 +1765,46 @@ pub mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn untitled_bookmarks_and_folders_keep_a_name_in_the_bookmarks_menu() {
+        let store = ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("menu-untitled"),
+        );
+        let profile = ardia_state::ProfileId::new(&store.snapshot().settings.default_profile_id);
+        store
+            .dispatch(ardia_state::Action::AddBookmarkAt {
+                profile: profile.clone(),
+                parent: None,
+                index: None,
+                title: "  ".to_owned(),
+                url: "https://solo.example/".to_owned(),
+            })
+            .unwrap();
+        store
+            .dispatch(ardia_state::Action::AddBookmarkFolder {
+                profile,
+                parent: None,
+                title: String::new(),
+                index: None,
+            })
+            .unwrap();
+        let menu = native::menu_bookmarks(&store.snapshot());
+        assert_eq!(menu.recent[0].title, "https://solo.example/");
+        let titles: Vec<&str> = menu.bar.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "https://solo.example/",
+                ardia_state::bookmarks::UNTITLED_FOLDER
+            ]
+        );
+    }
 
     #[test]
     fn check_for_updates_from_the_menu_reaches_the_updater() {
@@ -2426,6 +2465,7 @@ mod tests {
             ("}", shift_cmd, "nextTab", "⇧⌘] on a US layout"),
             ("_", ctrl_shift, "openSplitPaneBelow", "⌃⇧- on a US layout"),
             ("@", shift_cmd, "capture", "⇧⌘2 on a US layout"),
+            ("!", shift_cmd, "captureVisiblePage", "⇧⌘1 on a US layout"),
             (
                 "t",
                 shift_cmd,
@@ -2433,12 +2473,13 @@ mod tests {
                 "letters keep their own Shift rule",
             ),
             ("1", cmd, "selectTab:1", "⌘1"),
+            ("7", cmd, "selectTab:7", "⌘7"),
         ] {
             assert_eq!(page_scan(&defaults, chars, modifiers), [expected], "{how}");
         }
         assert!(
-            page_scan(&defaults, "1", shift_cmd).is_empty(),
-            "a US layout types ⌘1 without Shift, so ⇧⌘1 stays the page's"
+            page_scan(&defaults, "7", shift_cmd).is_empty(),
+            "a US layout types ⌘7 without Shift, so ⇧⌘7 stays the page's"
         );
 
         let rebound = page_menu(&us, &[("zoomOut", Some("⌘_"))]);
@@ -2496,7 +2537,11 @@ mod tests {
         let azerty =
             ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('è', '7'), ('-', '_'), ('=', '+')]);
         let azerty_menu = page_menu(&azerty, &[]);
-        assert_eq!(page_scan(&azerty_menu, "1", shift_cmd), ["selectTab:1"]);
+        assert_eq!(
+            page_scan(&azerty_menu, "1", shift_cmd),
+            ["captureVisiblePage"],
+            "Capture Visible Page's own ⇧⌘1 keeps the press ⌘1 shares with it on AZERTY"
+        );
         assert_eq!(
             page_scan(&azerty_menu, "7", shift_cmd),
             ["selectTab:7"],

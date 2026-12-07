@@ -61,6 +61,7 @@ class FakeDevice(var enabledOnStart: Boolean = true) : SyncDevice {
     val calls = ArrayList<String>()
     val threads = ArrayList<String>()
     var duringSync: () -> Unit = {}
+    var duringConnect: () -> Unit = {}
     var connectResult: ConnectResult = ConnectResult.Connected
     var nextPhase: SyncPhase = SyncPhase.Updated
     var pendingReceived = listOf<ReceivedTab>()
@@ -148,6 +149,7 @@ class FakeDevice(var enabledOnStart: Boolean = true) : SyncDevice {
 
     override fun connect(phrase: String, pick: SyncFolderPick): ConnectResult {
         record("connect")
+        duringConnect()
         if (connectResult == ConnectResult.Connected) turnOn()
         return connectResult
     }
@@ -222,6 +224,10 @@ class FakeEngine(private val engines: FakeEngines, override var storage: SyncSto
     override fun cancelCoordination() = Unit
 
     override fun wrapPasswordKey(public: PublicKey, binding: ByteArray): ByteArray? = engines.wrapper.wrap(public, binding)
+
+    override fun sealPassword(password: CharArray, origin: String, username: String): String? = null
+
+    override fun saveLogin(origin: String, username: String, sealed: String, profileSyncId: String, owner: String) = Unit
 
     override fun cycle(local: LocalBrowsing, retiring: Boolean): CycleOutcome {
         if (retired) throw SyncError.Retired
