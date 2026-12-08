@@ -148,9 +148,6 @@ pub fn extension_popup(
         .border(px(0.5))
         .border_color(border(c))
         .shadow(card_shadow(c.p))
-        .when(sized, |this| {
-            this.child(crate::content::web_slot::page_hole(panel::RADIUS))
-        })
         .child(
             div()
                 .size_full()
@@ -162,7 +159,7 @@ pub fn extension_popup(
     let card = if sized {
         crate::primitives::appear::rise(
             "extension-popup-in",
-            card,
+            crate::content::web_slot::page_hole_shell(card, panel::RADIUS),
             crate::primitives::appear::Rise::lift(false),
         )
     } else {

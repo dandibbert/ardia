@@ -1824,7 +1824,7 @@ fn level(
     depth: usize,
     selector: &'static str,
     back: bool,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::primitives::controls::PagePanel {
     let p = &ctx.p;
     let rows_room = if back {
         (ctx.room - panel::ROW_HEIGHT).max(panel::ROW_HEIGHT)
@@ -1833,7 +1833,7 @@ fn level(
     };
     popover(
         SharedString::from(format!("{selector}:{depth}")),
-        false,
+        p.glass,
         MENU_WIDTH,
         p,
     )
