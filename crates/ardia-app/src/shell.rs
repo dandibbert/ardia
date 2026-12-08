@@ -1062,6 +1062,10 @@ impl Shell {
         if self.coordinator.is_shutting_down() {
             return;
         }
+        if crate::menu_tracking::is_tracking() {
+            crate::menu_tracking::defer_menu_sync();
+            return;
+        }
         use crate::menu_bridge::native;
         let menu_revision = self.coordinator.menu_revision();
         let state = self.coordinator.store().snapshot();
@@ -1100,7 +1104,14 @@ impl Shell {
             .wrapping_add(u64::from(on_top))
             .wrapping_add(native::marks_signature(&marks))
             .wrapping_add(availability);
-        let shortcuts = (!draws_its_own_menus).then(|| ardia_ui::keybindings::signature(&state));
+        let shift_layer_hash = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            layer.hash(&mut hasher);
+            hasher.finish()
+        };
+        let shortcuts = (!draws_its_own_menus)
+            .then(|| ardia_ui::keybindings::signature(&state).wrapping_add(shift_layer_hash));
         let signature = (signature, shortcuts);
         if self.menu_signature == Some(signature) {
             self.menu_sync_key = Some(key);
@@ -2471,6 +2482,29 @@ mod tests {
             shell.menu_rebuilds,
             after_ext + 1,
             "InstallMenu must force a menu rebuild"
+        );
+
+        let before_tracking = shell.menu_rebuilds;
+        crate::menu_tracking::begin_tracking();
+        app.effect(crate::ShellEffect::InstallMenu);
+        cx.update(|cx| {
+            let _ = shell.run_pump(cx);
+        });
+        assert_eq!(
+            shell.menu_rebuilds, before_tracking,
+            "sync_menu must not replace the menu bar while a menu is tracking"
+        );
+        assert!(
+            crate::menu_tracking::end_tracking(),
+            "ending tracking must report the deferred menu sync"
+        );
+        cx.update(|cx| {
+            let _ = shell.run_pump(cx);
+        });
+        assert_eq!(
+            shell.menu_rebuilds,
+            before_tracking + 1,
+            "deferred menu sync must rebuild once tracking ends"
         );
 
         let before_stale_check = shell.menu_rebuilds;

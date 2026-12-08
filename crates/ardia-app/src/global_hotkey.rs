@@ -50,6 +50,13 @@ pub fn main_keys_shift_layer(
     ardia_state::shortcuts::ShiftLayer::from_layout(&main_keys(unshifted), &main_keys(shifted))
 }
 
+pub fn shift_layer_changed(
+    previous: Option<&ardia_state::shortcuts::ShiftLayer>,
+    current: &ardia_state::shortcuts::ShiftLayer,
+) -> bool {
+    previous != Some(current)
+}
+
 pub fn fixed_key_code(key: Key) -> Option<u32> {
     Some(match key {
         Key::Char(' ') | Key::Space => 0x31,
@@ -405,11 +412,14 @@ mod mac {
                 let block = RcBlock::new(move |_: NonNull<AnyObject>| {
                     if layout_changed {
                         HOT_KEY.with(|h| h.borrow_mut().layout = None);
-                        SHIFT_LAYER.with(|layer| layer.borrow_mut().take());
-                        SHIFT_LAYER_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                        let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
-                        if let Some(coordinator) = coordinator {
-                            coordinator.effect(crate::coordinator::ShellEffect::InstallMenu);
+                        let previous = SHIFT_LAYER.with(|layer| layer.borrow_mut().take());
+                        let current = shift_layer();
+                        if super::shift_layer_changed(previous.as_ref(), &current) {
+                            SHIFT_LAYER_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                            let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
+                            if let Some(coordinator) = coordinator {
+                                coordinator.wake();
+                            }
                         }
                     }
                     refresh();
@@ -928,5 +938,16 @@ mod tests {
         }
         app.pump();
         assert_eq!(behind(), 1);
+    }
+
+    #[test]
+    fn shift_layer_changed_skips_identical_layers_and_detects_real_changes() {
+        let us = ardia_state::shortcuts::ShiftLayer::us();
+        let mut german_shifted = vec![None; usize::from(LAYOUT_KEY_CODES)];
+        german_shifted[0x1E] = Some('*'.to_string());
+        let german = main_keys_shift_layer(&german(), &german_shifted);
+        assert!(shift_layer_changed(None, &us));
+        assert!(!shift_layer_changed(Some(&us), &us));
+        assert!(shift_layer_changed(Some(&us), &german));
     }
 }
