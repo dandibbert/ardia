@@ -335,6 +335,7 @@ mod tests {
                     url: "chrome-extension://dlgbgbembiiiodfifcoggapmacjghalf/open.html#https%3A%2F%2Fexample.com%2Fdocs".into(),
                     profile,
                     foreground: false,
+                    container: None,
                 },
             )
             .unwrap();
@@ -364,6 +365,7 @@ mod tests {
                     url: "about:blank".into(),
                     profile,
                     foreground: false,
+                    container: None,
                 },
             )
             .unwrap();
