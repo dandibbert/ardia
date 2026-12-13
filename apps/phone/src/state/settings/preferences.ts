@@ -1,6 +1,7 @@
 import { sanitizeTheme, type ProfileTheme } from "@ardia/core/src/theme.ts";
-import type { InterfaceStyleChoice, SchemeChoice } from "../../lib/appearance.ts";
+import { BAR_TINTS, type BarTint, type InterfaceStyleChoice, type SchemeChoice } from "../../lib/appearance.ts";
 import { isAutoArchiveInterval, STANDARD_AUTO_ARCHIVE, type AutoArchiveInterval } from "../tabs/tabModels.ts";
+import { MENU_ACTION_USES_PATTERN } from "../page/menuActionOrder.ts";
 
 export type NightShadeMode = "disabled" | "automatic" | "always";
 export type SwipeNavigationMode = "anywhere" | "screenEdges" | "disabled";
@@ -29,10 +30,13 @@ export type Preferences = {
   dynamicColors: boolean | null;
   materialYou: boolean;
   barMatchesPage: boolean;
+  barTint: BarTint;
+  tintsNewTabMenu: boolean;
   interfaceStyle: InterfaceStyleChoice;
   schemeChoice: SchemeChoice;
   readerStep: number;
   keyboardHeights: string;
+  pageMenuActionUses: string;
   readerSerif: boolean;
   readerTheme: "light" | "sepia" | "dark" | null;
   pageBorder: boolean;
@@ -79,10 +83,13 @@ export const DEFAULT_PREFERENCES: Preferences = {
   dynamicColors: null,
   materialYou: false,
   barMatchesPage: true,
+  barTint: "none",
+  tintsNewTabMenu: false,
   interfaceStyle: "glass",
   schemeChoice: "matchMac",
   readerStep: 2,
   keyboardHeights: "",
+  pageMenuActionUses: "",
   readerSerif: true,
   readerTheme: null,
   pageBorder: true,
@@ -114,10 +121,13 @@ export const PREFERENCE_KEYS: Record<keyof Preferences, string> = {
   dynamicColors: "settings.dynamicColors",
   materialYou: "settings.materialYou",
   barMatchesPage: "settings.barMatchesPage",
+  barTint: "settings.barTint",
+  tintsNewTabMenu: "settings.tintNewTabMenu",
   interfaceStyle: "settings.interfaceStyle",
   schemeChoice: "settings.schemeChoice",
   readerStep: "reader.sizeStep",
   keyboardHeights: "search.keyboardHeights",
+  pageMenuActionUses: "pageMenu.actionUses",
   readerSerif: "reader.serif",
   readerTheme: "reader.theme",
   pageBorder: "browsing.pageBorder",
@@ -184,10 +194,13 @@ const PARSERS: { [K in keyof Preferences]: (raw: string) => Preferences[K] | und
   dynamicColors: flag,
   materialYou: flag,
   barMatchesPage: flag,
+  barTint: oneOf<BarTint>(BAR_TINTS),
+  tintsNewTabMenu: flag,
   interfaceStyle: oneOf<InterfaceStyleChoice>(["glass", "classic"]),
   schemeChoice: oneOf<SchemeChoice>(["matchMac", "system", "light", "dark"]),
   readerStep: (raw) => (/^\d$/.test(raw) && Number(raw) <= 6 ? Number(raw) : undefined),
   keyboardHeights: (raw) => (/^(\d{1,4}x\d{1,4}=\d{1,4})?(;\d{1,4}x\d{1,4}=\d{1,4}){0,3}$/.test(raw) ? raw : undefined),
+  pageMenuActionUses: (raw) => (MENU_ACTION_USES_PATTERN.test(raw) ? raw : undefined),
   readerSerif: flag,
   readerTheme: oneOf<"light" | "sepia" | "dark">(["light", "sepia", "dark"]),
   pageBorder: flag,

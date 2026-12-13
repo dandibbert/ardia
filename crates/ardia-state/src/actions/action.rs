@@ -57,6 +57,7 @@ pub struct NewTab {
     pub require_profile: Option<ProfileId>,
     pub opens_split: bool,
     pub container: Option<ContainerId>,
+    pub by_page: bool,
 }
 
 impl NewTab {
@@ -175,6 +176,11 @@ pub enum Action {
     RestoreClosed {
         id: EntryId,
         window: Option<WindowId>,
+    },
+    RestoreLayout {
+        window: WindowId,
+        layout: Box<crate::saved_layout::SavedLayout>,
+        close_others: bool,
     },
     ClearRecentlyClosed {
         window: Option<WindowId>,
@@ -589,6 +595,12 @@ pub enum Action {
         window: Option<WindowId>,
     },
     RecordVisit {
+        profile: ProfileId,
+        url: String,
+        title: String,
+        favicon: Option<String>,
+    },
+    UpdateVisit {
         profile: ProfileId,
         url: String,
         title: String,

@@ -21,6 +21,7 @@ use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
 use objc2_foundation::{
     NSComparisonResult, NSOperatingSystemVersion, NSPoint, NSRect, NSSize, NSString,
 };
+use objc2_quartz_core::CATransaction;
 use std::{
     cmp::Ordering,
     ffi::{CStr, c_void},
@@ -1016,7 +1017,7 @@ impl GlassHost {
             let ptr = Retained::as_ptr(&group.clip);
             if !seen_groups.contains(&ptr) {
                 seen_groups.push(ptr);
-                layout_group(group);
+                layout_writes::layout_subtree(&group.clip, &[&group.container, &group.clip]);
             }
         }
         let mut seen_standalone: Vec<*const NSView> = Vec::new();
@@ -1024,7 +1025,7 @@ impl GlassHost {
             let ptr = Retained::as_ptr(view);
             if !seen_standalone.contains(&ptr) {
                 seen_standalone.push(ptr);
-                layout_view(view);
+                layout_writes::layout_subtree(view, &[view]);
             }
         }
         let clip_views = containers
@@ -1050,31 +1051,6 @@ impl GlassHost {
             view.removeFromSuperview();
         }
     }
-}
-
-fn layout_layer(view: &NSView) {
-    if let Some(layer) = layer_of(view) {
-        unsafe {
-            let _: () = msg_send![&*layer, layoutIfNeeded];
-        }
-    }
-}
-
-fn layout_view(view: &NSView) {
-    if crate::main_thread_marker().is_none() || view.window().is_none() {
-        return;
-    }
-    view.layoutSubtreeIfNeeded();
-    layout_layer(view);
-}
-
-fn layout_group(group: &GroupView) {
-    if crate::main_thread_marker().is_none() || group.clip.window().is_none() {
-        return;
-    }
-    group.clip.layoutSubtreeIfNeeded();
-    layout_layer(&group.container);
-    layout_layer(&group.clip);
 }
 
 fn is_subview(parent: &NSView, view: &NSView) -> bool {
@@ -1233,10 +1209,14 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
             }
         }
         if previous.is_none_or(|previous| previous.appearance != placement.appearance) {
-            note("appearance");
-            mutated = true;
             let side = pinned_side(Some(placement.appearance), || window_side(self.host));
-            view.setAppearance(appearance(Some(side)).as_deref());
+            let target = appearance(Some(side));
+            if !same_appearance(view.appearance().as_deref(), target.as_deref()) {
+                note("appearance");
+                mutated = true;
+                layout_writes::record_in_view(Writer::Appearance, view);
+                view.setAppearance(target.as_deref());
+            }
         }
         if previous.is_none_or(|previous| {
             previous.clip != placement.clip
@@ -1400,12 +1380,14 @@ impl PoolOps<GroupView, GroupPlacement> for GroupOps<'_> {
             }
         }
         if previous.is_none_or(|previous| previous.appearance != placement.appearance) {
-            note("group appearance");
-            mutated = true;
             let side = pinned_side(Some(placement.appearance), || window_side(self.host));
-            group
-                .container
-                .setAppearance(appearance(Some(side)).as_deref());
+            let target = appearance(Some(side));
+            if !same_appearance(group.container.appearance().as_deref(), target.as_deref()) {
+                note("group appearance");
+                mutated = true;
+                layout_writes::record_in_view(Writer::Appearance, &group.container);
+                group.container.setAppearance(target.as_deref());
+            }
         }
         if previous.is_none_or(|previous| previous.alpha != placement.alpha) {
             note("group alpha");
@@ -1448,6 +1430,17 @@ fn note(_: &'static str) {}
 
 fn rect([x, y, width, height]: [f64; 4]) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+
+pub(super) fn same_appearance(
+    current: Option<&NSAppearance>,
+    target: Option<&NSAppearance>,
+) -> bool {
+    match (current, target) {
+        (None, None) => true,
+        (Some(current), Some(target)) => current.name().isEqualToString(&target.name()),
+        _ => false,
+    }
 }
 
 pub(super) fn appearance(appearance: Option<BackdropAppearance>) -> Option<Retained<NSAppearance>> {
@@ -1686,15 +1679,19 @@ fn style_glass(view: &NSView, placement: &GlassPlacement) {
 }
 
 pub(super) fn with_disabled_actions<R>(f: impl FnOnce() -> R) -> R {
-    unsafe {
-        let _: () = msg_send![class!(CATransaction), begin];
-        let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES];
+    struct RestoreActions;
+
+    impl Drop for RestoreActions {
+        fn drop(&mut self) {
+            CATransaction::setDisableActions(false);
+        }
     }
-    let result = f();
-    unsafe {
-        let _: () = msg_send![class!(CATransaction), commit];
-    }
-    result
+
+    let _restore = (!CATransaction::disableActions()).then(|| {
+        CATransaction::setDisableActions(true);
+        RestoreActions
+    });
+    f()
 }
 
 #[cfg(test)]
@@ -1739,6 +1736,17 @@ mod tests {
 
     fn take_log(recorder: &Recorder) -> Vec<String> {
         recorder.log.take()
+    }
+
+    #[test]
+    fn disabling_actions_restores_the_callers_transaction_settings() {
+        let disabled = CATransaction::disableActions();
+        with_disabled_actions(|| {
+            assert!(CATransaction::disableActions());
+            with_disabled_actions(|| assert!(CATransaction::disableActions()));
+            assert!(CATransaction::disableActions());
+        });
+        assert_eq!(CATransaction::disableActions(), disabled);
     }
 
     #[test]

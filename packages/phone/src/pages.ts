@@ -63,13 +63,14 @@ type PagesNative = {
   load(pageId: string, url: string): Promise<void>;
   reload(pageId: string): Promise<void>;
   stopLoading(pageId: string): Promise<void>;
+  visitDespiteCertificate?(pageId: string, token: string): Promise<boolean>;
   goBack(pageId: string): Promise<boolean>;
   goForward(pageId: string): Promise<boolean>;
   find(pageId: string, text: string): Promise<void>;
   findNext(pageId: string): Promise<void>;
   findPrevious(pageId: string): Promise<void>;
   endFind(pageId: string): Promise<void>;
-  setPageZoom(pageId: string, zoom: number): Promise<number>;
+  setPageZoom(pageId: string, zoom: number, url: string | null, generation: number | null): Promise<number | null>;
   zoomIn(pageId: string): Promise<number>;
   zoomOut(pageId: string): Promise<number>;
   setDesktopSite(pageId: string, enabled: boolean): Promise<void>;
@@ -115,6 +116,8 @@ type PagesNative = {
   siteOpensLinksInApps?(host: string): Promise<boolean | null>;
   appLinksDefault?(): Promise<boolean>;
   setAppLinksDefault?(opens: boolean): Promise<void>;
+  canOpenInApp?(url: string): Promise<boolean>;
+  openInApp?(url: string): Promise<boolean>;
   clearWebsiteData(kinds: WebsiteDataKind[]): Promise<void>;
   clearWebsiteDataSince?(kinds: WebsiteDataKind[], since: number): Promise<void>;
   setInspectable(inspectable: boolean): Promise<void>;
@@ -175,13 +178,14 @@ export const pages = {
   load: (pageId: string, url: string) => native().load(pageId, url),
   reload: (pageId: string) => native().reload(pageId),
   stopLoading: (pageId: string) => native().stopLoading(pageId),
+  visitDespiteCertificate: (pageId: string, token: string): Promise<boolean> => native().visitDespiteCertificate?.(pageId, token) ?? Promise.resolve(false),
   goBack: (pageId: string) => native().goBack(pageId),
   goForward: (pageId: string) => native().goForward(pageId),
   find: (pageId: string, text: string) => native().find(pageId, text),
   findNext: (pageId: string) => native().findNext(pageId),
   findPrevious: (pageId: string) => native().findPrevious(pageId),
   endFind: (pageId: string) => native().endFind(pageId),
-  setPageZoom: (pageId: string, zoom: number) => native().setPageZoom(pageId, zoom),
+  setPageZoom: (pageId: string, zoom: number, url: string | null = null, generation: number | null = null) => native().setPageZoom(pageId, zoom, url, generation),
   zoomIn: (pageId: string) => native().zoomIn(pageId),
   zoomOut: (pageId: string) => native().zoomOut(pageId),
   setDesktopSite: (pageId: string, enabled: boolean) => native().setDesktopSite(pageId, enabled),
@@ -253,6 +257,8 @@ export const pages = {
   setAppLinksDefault: async (opens: boolean): Promise<void> => {
     await native().setAppLinksDefault?.(opens);
   },
+  canOpenInApp: (url: string): Promise<boolean> => native().canOpenInApp?.(url) ?? Promise.resolve(false),
+  openInApp: (url: string): Promise<boolean> => native().openInApp?.(url) ?? Promise.resolve(false),
   clearWebsiteData: (kinds: WebsiteDataKind[], since?: number | null): Promise<void> => {
     const bounded = native().clearWebsiteDataSince;
     return since != null && bounded ? bounded(kinds, since) : native().clearWebsiteData(kinds);

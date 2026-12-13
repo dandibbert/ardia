@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, BackHandler, FlatList, Keyboard, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, BackHandler, FlatList, Keyboard, SectionList, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import type { PressableEvent } from "react-native-gesture-handler";
 import { GesturePressable as Pressable } from "../ui/GesturePressable";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { predictiveBack } from "@ardia/phone-native";
 import type { BookmarkItem } from "../../platform/sync";
-import { haptics } from "../../state/app/haptics";
 import { copyLink, menuOpenedHaptic } from "../../state/browse/tabMenus";
 import { bookmarkMatches, bookmarkSections } from "../../state/library/bookmarkSearch";
 import { historyDays, historyDayTitle, historyHost, type HistoryEntry } from "../../state/library/historyTimeline";
@@ -46,6 +45,9 @@ import { useMaterialTheme } from "../ui/materialTheme";
 import { materialDuration, materialMotion, materialMove, materialShape, materialSize, materialType } from "../ui/materialTokens";
 import { reducedMotionMs } from "../ui/motion";
 import { actionWords, listWords } from "../../lib/sharedWords";
+import { androidSheetLayout, sheetSideInsets } from "../../lib/sheetFrame";
+import { withAlpha } from "../../lib/color";
+import { MATERIAL_STATE } from "../ui/materialRoles";
 import { iconRoles } from "../ui/iconRoles";
 import { listSheetWords } from "./listSheetWords";
 import { listRowLayout } from "./listSheetTokens";
@@ -104,6 +106,9 @@ export function MaterialLibrary() {
 function MaterialLibraryView({ open, onGone }: { open: boolean; onGone: () => void }) {
   const { scheme } = useMaterialTheme();
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const { docked, compactFrame } = androidSheetLayout(width, insets.left, insets.right);
+  const edges = docked ? sheetSideInsets(width, compactFrame) : { left: 0, right: 0 };
   const reduceMotion = useReduceMotion();
   const section = useLibrary((s) => s.section);
   const alone = useLibrary((s) => s.alone);
@@ -187,7 +192,13 @@ function MaterialLibraryView({ open, onGone }: { open: boolean; onGone: () => vo
     opacity: shown.value,
     transform: [{ translateY: (1 - shown.value) * ENTER_RISE + back.value * 24 }, { scale: 1 - 0.1 * back.value }],
   }));
-  const enterCorners = useAnimatedStyle(() => ({ borderRadius: back.value * materialShape.extraLarge }));
+  const enterCorners = useAnimatedStyle(() => ({
+    borderTopLeftRadius: (docked ? 1 : back.value) * materialShape.extraLarge,
+    borderTopRightRadius: (docked ? 1 : back.value) * materialShape.extraLarge,
+    borderBottomLeftRadius: back.value * materialShape.extraLarge,
+    borderBottomRightRadius: back.value * materialShape.extraLarge,
+  }));
+  const scrim = useAnimatedStyle(() => ({ opacity: shown.value }));
   const showMenu = useCallback<ShowMenu>((items, event, atEnd = false) => {
     if (!items.length) return;
     menuOpenedHaptic();
@@ -195,34 +206,52 @@ function MaterialLibraryView({ open, onGone }: { open: boolean; onGone: () => vo
   }, []);
   const askDeleteAll = useCallback(() => {
     const run = () => {
-      haptics.warning();
       deleteAllDownloads();
     };
     setConfirmation({ title: "Delete All Downloads?", message: "The files are removed from this phone.", action: listSheetWords.deleteAll, run });
   }, []);
   const searchable = LIBRARY_SEARCH_PROMPTS[section] !== null && folderKey === null;
   return (
-    <Animated.View
-      testID="materialLibrary"
-      accessibilityViewIsModal={open}
-      collapsable={false}
-      accessibilityElementsHidden={!open}
-      importantForAccessibility={open ? "auto" : "no-hide-descendants"}
-      pointerEvents={open ? "auto" : "none"}
-      style={[StyleSheet.absoluteFill, styles.surface, { backgroundColor: scheme.surface, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }, enter, enterCorners]}
-    >
-      {searching ? (
-        <LibrarySearchBar prompt={LIBRARY_SEARCH_PROMPTS[section] ?? ""} query={query} onQuery={setQuery} onEnd={endSearch} />
-      ) : (
-        <LibraryTopBar section={section} alone={alone} folderKey={folderKey} onBack={() => step.current()} onSearch={searchable ? () => setSearching(true) : null} onDeleteAll={section === "downloads" ? askDeleteAll : null} showMenu={showMenu} />
-      )}
-      {searching || folderKey !== null || alone ? <View style={[styles.divider, { backgroundColor: scheme.outlineVariant }]} /> : <LibraryTabs section={section} />}
-      <View style={[styles.content, { paddingBottom: insets.bottom }]}>
-        {section === "history" ? <HistoryList open={open} query={query} showMenu={showMenu} /> : section === "bookmarks" ? <BookmarkList query={query} folderKey={folderKey} showMenu={showMenu} /> : <DownloadList open={open} showMenu={showMenu} />}
-      </View>
-      {menu ? <FloatingMenu items={menu.items} place={menu.atEnd ? { top: menu.y, right: MENU_END_INSET } : { top: menu.y, left: materialSize.listInset }} onDismiss={() => setMenu(null)} /> : null}
-      {confirmation ? <ConfirmDialog confirmation={confirmation} onClose={() => setConfirmation(null)} /> : null}
-    </Animated.View>
+    <>
+      {docked ? (
+        <Animated.View
+          style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(scheme.scrim, MATERIAL_STATE.scrim) }, scrim]}
+          pointerEvents={open ? "box-none" : "none"}
+          collapsable={false}
+          accessibilityElementsHidden={true}
+          importantForAccessibility={"no-hide-descendants"}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={closeLibrary} />
+        </Animated.View>
+      ) : null}
+      <Animated.View
+        testID="materialLibrary"
+        accessibilityViewIsModal={open}
+        collapsable={false}
+        accessibilityElementsHidden={!open}
+        importantForAccessibility={open ? "auto" : "no-hide-descendants"}
+        pointerEvents={open ? "auto" : "none"}
+        style={[
+          StyleSheet.absoluteFill,
+          styles.surface,
+          docked ? { ...edges, top: insets.top + materialSize.topAppBar, backgroundColor: scheme.surfaceContainerLow } : { backgroundColor: scheme.surface, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right },
+          enter,
+          enterCorners,
+        ]}
+      >
+        {searching ? (
+          <LibrarySearchBar prompt={LIBRARY_SEARCH_PROMPTS[section] ?? ""} query={query} onQuery={setQuery} onEnd={endSearch} />
+        ) : (
+          <LibraryTopBar section={section} alone={alone} folderKey={folderKey} onBack={() => step.current()} onSearch={searchable ? () => setSearching(true) : null} onDeleteAll={section === "downloads" ? askDeleteAll : null} showMenu={showMenu} />
+        )}
+        {searching || folderKey !== null || alone ? <View style={[styles.divider, { backgroundColor: scheme.outlineVariant }]} /> : <LibraryTabs section={section} />}
+        <View style={[styles.content, { paddingBottom: insets.bottom }]}>
+          {section === "history" ? <HistoryList open={open} query={query} showMenu={showMenu} /> : section === "bookmarks" ? <BookmarkList query={query} folderKey={folderKey} showMenu={showMenu} /> : <DownloadList open={open} showMenu={showMenu} />}
+        </View>
+        {menu ? <FloatingMenu items={menu.items} place={menu.atEnd ? { top: menu.y, right: edges.right + MENU_END_INSET } : { top: menu.y, left: edges.left + materialSize.listInset }} onDismiss={() => setMenu(null)} /> : null}
+        {confirmation ? <ConfirmDialog confirmation={confirmation} onClose={() => setConfirmation(null)} /> : null}
+      </Animated.View>
+    </>
   );
 }
 
@@ -432,7 +461,6 @@ function HistoryRow({ entry, showMenu, onDelete }: { entry: HistoryEntry; showMe
       label={`${entry.title || entry.url}, ${host}, ${time}, ${entry.source === "thisDevice" ? "This phone" : "Another device"}`}
       hint="Opens the page."
       onPress={() => {
-        haptics.selection();
         openFromLibrary(entry.url, entry.title);
       }}
       onLongPress={(event) => showMenu(items, event)}
@@ -509,7 +537,6 @@ function BookmarkRow({ item, showMenu }: { item: BookmarkItem; showMenu: ShowMen
       supporting={historyHost(url)}
       hint="Opens the page."
       onPress={() => {
-        haptics.selection();
         openFromLibrary(url, item.title);
       }}
       onLongPress={shareable(url) ? (event) => showMenu([{ label: actionWords.copyLink, icon: iconRoles.copyLink, onPress: () => copyLink(url) }], event) : undefined}

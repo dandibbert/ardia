@@ -87,6 +87,7 @@ impl Tx<'_> {
         }
         tab.opener_id = spec.opener.clone();
         tab.link_opener_id = spec.opener;
+        tab.live.opened_by_page = spec.by_page;
         tab.close_return_to = shown_top_app.filter(|_| tab.pin.is_none());
         tab.unseen = spec.background;
         let index =
@@ -404,35 +405,6 @@ impl Tx<'_> {
             }
             self.activate(id);
         }
-        Ok(())
-    }
-
-    pub(super) fn move_tabs(
-        &mut self,
-        ids: &[TabId],
-        window: &WindowId,
-        before: Option<&TabId>,
-    ) -> Result<(), ActionError> {
-        self.require_window(window)?;
-        let mut seen = HashSet::new();
-        let ids: Vec<TabId> = ids.iter().filter(|t| seen.insert(*t)).cloned().collect();
-        for id in &ids {
-            if self.require_listed_tab(id)?.window_id != *window {
-                return Err(ActionError::Invalid(
-                    "tabs only move together inside their own window",
-                ));
-            }
-        }
-        if let Some(w) = self.window_mut(window) {
-            w.tab_ids.retain(|t| !ids.contains(t));
-            let at = before
-                .filter(|b| !ids.contains(b))
-                .and_then(|b| w.tab_ids.iter().position(|t| t == b))
-                .unwrap_or(w.tab_ids.len());
-            w.tab_ids.splice(at..at, ids.iter().cloned());
-        }
-        self.sidebar_moves.extend(ids);
-        self.reorder_window(window);
         Ok(())
     }
 

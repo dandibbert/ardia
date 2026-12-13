@@ -6,6 +6,7 @@ use ardia_state::windows::{CommandBarPlacementState, Popover, WindowKind};
 use ardia_state::{Action, BrowserState, TabId};
 use gpui::{ClipboardItem, Context, Window};
 
+use crate::HostCommand;
 use crate::content::toolbar::is_new_tab_page;
 use crate::msg::Msg;
 use crate::omnibox::frame::Variant;
@@ -272,7 +273,7 @@ impl BrowserWindowView {
                 if native {
                     let entries = crate::omnibox::view::add_menu_entries(&state, &self.window_id);
                     crate::popovers::context_menu::show_native(
-                        &self.host, &self.emit, &entries, window, cx,
+                        &self.host, &self.emit, None, &entries, window, cx,
                     );
                 }
                 self.panel.add_menu = if native { None } else { at };
@@ -289,12 +290,23 @@ impl BrowserWindowView {
             PanelMsg::OpenFile => {
                 self.panel.add_menu = None;
                 self.dismiss_bar(window, cx);
-                self.host.open_file(self.window_id.clone());
+                self.host
+                    .send(HostCommand::OpenFile(self.window_id.clone()));
                 Outcome::Stay
             }
             PanelMsg::Dictate => {
                 crate::primitives::text_input::focus_input(&self.panel.input, window, cx);
                 self.host.start_dictation();
+                Outcome::Stay
+            }
+            PanelMsg::Copying => {
+                let page = self.active_tab();
+                if self
+                    .panel
+                    .copies_page_url(page.as_ref().map(|tab| tab.url.as_str()), cx)
+                {
+                    self.panel.note_page_url_copied();
+                }
                 Outcome::Stay
             }
             PanelMsg::SiteControls => {
@@ -414,12 +426,13 @@ impl BrowserWindowView {
             Outcome::Bookmarklet(url) => {
                 self.dismiss_bar(window, cx);
                 if let Some(tab) = self.active_tab() {
-                    self.host.run_bookmarklet(tab.id.clone(), url);
+                    self.host
+                        .send(HostCommand::RunBookmarklet(tab.id.clone(), url));
                 }
             }
             Outcome::Command(id) => {
                 self.dismiss_bar(window, cx);
-                self.run_command(&id, window, cx);
+                super::organize::run_command(self, &id, window, cx);
             }
             Outcome::Switch { tab, .. } => {
                 self.dismiss_bar(window, cx);

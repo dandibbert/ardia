@@ -6,6 +6,7 @@
 
 #import "ArdiaCore.h"
 #import "answers.h"
+#import "code_range.h"
 #import "bridge.h"
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
@@ -1906,9 +1907,15 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   [super setFrameSize:size];
   const CGFloat inset = 10, glyph = 16, gap = 5;
   const CGFloat text = ceil(_origin.intrinsicContentSize.height);
-  _glyph.frame = NSMakeRect(inset, floor((size.height - glyph) / 2), glyph, glyph);
+  NSRect glyphTarget = NSMakeRect(inset, floor((size.height - glyph) / 2), glyph, glyph);
+  if (!NSEqualRects(_glyph.frame, glyphTarget)) {
+    _glyph.frame = glyphTarget;
+  }
   const CGFloat left = inset + glyph + gap;
-  _origin.frame = NSMakeRect(left, floor((size.height - text) / 2), MAX(size.width - left - inset, 0), text);
+  NSRect originTarget = NSMakeRect(left, floor((size.height - text) / 2), MAX(size.width - left - inset, 0), text);
+  if (!NSEqualRects(_origin.frame, originTarget)) {
+    _origin.frame = originTarget;
+  }
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
@@ -2216,7 +2223,10 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
 - (void)window:(ArdiaCoreWindow *)window didInsertTab:(ArdiaCoreTab *)tab opener:(ArdiaCoreTab *)opener disposition:(NSString *)disposition {
   if (_adopting || tab == _tab) return;
   ArdiaCoreWindow *home = _home;
-  if ([disposition isEqualToString:@"popup"] && [ABPopupWindow openTab:tab home:home ?: _coreWindow opener:opener ?: _tab]) return;
+  if ([disposition isEqualToString:@"popup"] && [ABPopupWindow openTab:tab home:home ?: _coreWindow opener:opener ?: _tab]) {
+    if (home) [WindowDelegate() window:home didInsertTab:tab opener:opener ?: _tab disposition:@"popup_window"];
+    return;
+  }
   if (!home || [home adoptTab:tab] != ArdiaCoreAdoptionAdopted) return [tab closeNow];
   [WindowDelegate() window:home didInsertTab:tab opener:_tab disposition:disposition ?: @"foreground_tab"];
 }
@@ -2516,10 +2526,6 @@ NSDictionary<NSString *, ProfileOp> *ProfileOps() {
       @"loadComponentExtension" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *a) {
         return [profile loadComponentExtension:Str(a, @"path")];
       },
-      @"unloadComponentExtension" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *a) {
-        [profile unloadComponentExtension:Str(a, @"extensionId")];
-        return nil;
-      },
       @"warmSpareRenderer" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *) {
         [profile warmSpareRenderer];
         return nil;
@@ -2780,10 +2786,6 @@ NSDictionary<NSString *, TabOp> *TabOps() {
         [tab zoomStep:Int(a, @"direction")];
         return nil;
       },
-      @"setFrozen" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
-        tab.frozen = Flag(a, @"frozen");
-        return nil;
-      },
       @"resolveUnresponsive" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
         [tab resolveUnresponsive:Flag(a, @"terminate")];
         return nil;
@@ -2850,10 +2852,6 @@ NSDictionary<NSString *, TabOp> *TabOps() {
       },
       @"resolveAutofillPrompt" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
         [tab resolveAutofillPrompt:(NSInteger)Integer(a, @"promptId", NSIntegerMin, NSIntegerMax) action:Str(a, @"action")];
-        return nil;
-      },
-      @"setPageBackgroundColor" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
-        tab.pageBackgroundColor = ColorFrom(a[@"color"]);
         return nil;
       },
       @"setPageColor" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
@@ -3491,9 +3489,9 @@ struct OwnPanel {
 };
 
 bool FromChromium() {
-  for (NSString *frame in NSThread.callStackSymbols)
-    if ([frame containsString:@"Chromium Framework"]) return true;
-  return false;
+  static ardia_code_range::CodeRange chromium;
+  if (!chromium.end) chromium = ardia_code_range::TextOfImageHolding((__bridge const void *)WindowClass());
+  return ardia_code_range::AnyAddressIn(chromium, NSThread.callStackReturnAddresses);
 }
 
 uint64_t ParentIdent(NSWindow *parent) {
@@ -3523,9 +3521,9 @@ void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks) {
 
 bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   if (gOwnPanels > 0 || !parent || !Hosted()) return false;
+  if ([panel isKindOfClass:NSOpenPanel.class]) return false;
   const uint64_t window = ParentIdent(parent);
   if (!window || !FromChromium()) return false;
-  if ([panel isKindOfClass:NSOpenPanel.class]) return false;
   NSArray<NSString *> *paths = ardia_answers::ChosenPaths(Answer(@{
     @"question" : @"armedFilePanel",
     @"window" : @(window),
@@ -4126,8 +4124,9 @@ NSAlert *BuildAlert(NSDictionary *spec, NSTextField *__autoreleasing *field) {
   }
   id fieldSpec = spec[@"field"];
   if ([fieldSpec isKindOfClass:NSDictionary.class]) {
-    NSTextField *text = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
-    text.stringValue = OptStr(fieldSpec, @"value") ?: @"";
+    NSTextField *text = [NSTextField textFieldWithString:OptStr(fieldSpec, @"value") ?: @""];
+    text.frame = NSMakeRect(0, 0, 340, 24);
+    text.usesSingleLineMode = YES;
     text.placeholderString = OptStr(fieldSpec, @"placeholder");
     alert.accessoryView = text;
     if (field) *field = text;
@@ -4308,7 +4307,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert_describe(const char *json, char 
       @"buttons" : buttons,
       @"cancel" : EscapeButton(alert),
       @"suppression" : alert.showsSuppressionButton ? alert.suppressionButton.title : NSNull.null,
-      @"field" : field ? @{@"value" : field.stringValue ?: @"", @"placeholder" : field.placeholderString ?: @""} : NSNull.null,
+      @"field" : field ? @{
+        @"value" : field.stringValue ?: @"",
+        @"placeholder" : field.placeholderString ?: @"",
+        @"width" : @(NSWidth(field.frame)),
+        @"singleLine" : @(field.usesSingleLineMode),
+        @"scrollable" : @(field.cell.isScrollable),
+        @"wraps" : @(field.cell.wraps),
+      } : NSNull.null,
     });
     return ARDIA_BRIDGE_OK;
   });
@@ -4420,20 +4426,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_workspace(const char *json, char **out
   return Guarded([&]() -> ArdiaBridgeStatus {
     NSDictionary *spec = Parse(json);
     NSString *op = OptStr(spec, @"op");
-    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-    if ([op isEqualToString:@"openUrl"]) {
-      NSURL *url = [NSURL URLWithString:Str(spec, @"url")];
-      if (!url.scheme.length) Bad(@"that isn't a URL");
-      if (Background()) {
-        NSLog(@"[ardia-engine] background: %@ link not opened", url.scheme);
-        SetOut(out_json, @NO);
-      } else {
-        SetOut(out_json, @([workspace openURL:url]));
-      }
-    } else if ([op isEqualToString:@"openPath"]) {
-      NSURL *url = [NSURL fileURLWithPath:Str(spec, @"path")];
-      SetOut(out_json, Background() ? @NO : @([workspace openURL:url]));
-    } else if ([op isEqualToString:@"reveal"]) {
+    if ([op isEqualToString:@"reveal"]) {
       NSMutableArray<NSURL *> *urls = [NSMutableArray array];
       for (NSString *path in Strings(spec, @"paths")) [urls addObject:[NSURL fileURLWithPath:path]];
       if (!urls.count) Bad(@"nothing to reveal");
@@ -4453,6 +4446,60 @@ extern "C" ArdiaBridgeStatus ardia_bridge_workspace(const char *json, char **out
     } else {
       Bad(@"unknown workspace request");
     }
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+namespace {
+
+dispatch_queue_t WorkspaceOpenQueue() {
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    queue = dispatch_queue_create("dev.ardia.workspace-open",
+                                  dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+  });
+  return queue;
+}
+
+void CompleteOpen(uint64_t request, bool opened) {
+  Complete(request, ARDIA_COMPLETION_OK, @{@"opened" : @(opened)}, nil);
+}
+
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_workspace_open(const char *json, uint64_t request) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    NSDictionary *spec = Parse(json);
+    NSString *op = OptStr(spec, @"op");
+    NSURL *url = nil;
+    if ([op isEqualToString:@"openUrl"]) {
+      url = [NSURL URLWithString:Str(spec, @"url")];
+      if (!url.scheme.length) Bad(@"that isn't a URL");
+    } else if ([op isEqualToString:@"openPath"]) {
+      url = [NSURL fileURLWithPath:Str(spec, @"path")];
+    } else {
+      Bad(@"unknown workspace request");
+    }
+    if (Background()) {
+      NSLog(@"[ardia-engine] background: %@ not opened", url.isFileURL ? @"file" : url.scheme);
+      CompleteOpen(request, false);
+      return ARDIA_BRIDGE_OK;
+    }
+    const uint64_t opening = request;
+    dispatch_async(WorkspaceOpenQueue(), ^{
+      @try {
+        [NSWorkspace.sharedWorkspace openURL:url
+                               configuration:[NSWorkspaceOpenConfiguration configuration]
+                           completionHandler:^(NSRunningApplication *, NSError *error) {
+                             if (error) NSLog(@"[ardia-engine] open failed: %@ %ld", error.domain, (long)error.code);
+                             CompleteOpen(opening, error == nil);
+                           }];
+      } @catch (NSException *exception) {
+        NSLog(@"[ardia-engine] open failed: %@", exception.name);
+        CompleteOpen(opening, false);
+      }
+    });
     return ARDIA_BRIDGE_OK;
   });
 }

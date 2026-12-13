@@ -25,6 +25,7 @@ import {
   warmPageInBackground,
 } from "../pages/store";
 import { whenIdle } from "../../lib/whenIdle";
+import { snapshotMaxWidth } from "../../lib/snapshotSize";
 import { neighboursToWarm } from "./neighbourWarmth";
 import { drawnPages } from "./drawnPages";
 import { pageReportsHosted, type VisitKind } from "../../platform/pages";
@@ -124,7 +125,7 @@ export function startBrowser(beforeOpening: () => void = () => undefined, afterT
   archiveDueTabs();
   archiveTimer = setInterval(archiveDueTabs, AUTO_ARCHIVE_CHECK_MS);
   listenToPages(pageEvent);
-  onTabWritesStalled(() => showToast(tabWords.notSaved, "warning"));
+  onTabWritesStalled(() => showToast({ title: tabWords.notSaved, icon: "warning", outcome: "warning" }));
   if (!SCROLL_REST_IS_REPORTED) watchFrontScroll(frontPageId, pictureScrolledOrQuietPage);
   if (!currentPreferences().hasFinishedOnboarding) showOnboarding();
 }
@@ -590,7 +591,7 @@ export function stopOpeningTab(id: string) {
 
 let cutCard: { id: string; width: number } | null = null;
 
-export type BarAction = "address" | "more" | "plus" | "tabs";
+export type BarAction = "address" | "back" | "forward" | "more" | "plus" | "tabs";
 
 let heldBarAction: { id: string; action: BarAction; scope: string } | null = null;
 
@@ -669,6 +670,18 @@ function trayOrigin() {
 
 export function newTab() {
   presentSearch(trayOrigin(), "", useTabs.getState().incognito);
+}
+
+export function newTabFromPlus() {
+  presentSearch(trayOrigin(), "", useTabs.getState().incognito, null, "rises", "plus");
+}
+
+export function newTabFromStartPlus() {
+  presentSearch(trayOrigin(), "", useTabs.getState().incognito, null, "rises", "startPlus");
+}
+
+export function newTabFromDeckPlus() {
+  presentSearch(trayOrigin(), "", useTabs.getState().incognito, null, "rises", "deckPlus");
 }
 
 export function newIncognitoTab() {
@@ -1408,7 +1421,7 @@ export async function captureSnapshot(id: string, pageTop: number | null = null,
   if (timing === "now") exactCaptureStarted.set(id, startedAt);
   const capturedUrl = findTab(currentTabs(), id)?.url ?? "";
   const capturedWindow = Dimensions.get("window");
-  const taken = await snapshotPage(id, !latched, timing);
+  const taken = await snapshotPage(id, !latched, timing, snapshotMaxWidth(capturedWindow.width, capturedWindow.scale ?? 1, Platform.OS));
   if (captureIsStale(id, startedAt, timing)) {
     labTrace(`PAGELAB snapshot ${id} dropped, a newer one was taken after it`);
     return false;
