@@ -101,9 +101,7 @@ fn clicking_site_settings_in_site_controls_opens_that_sites_page_on_its_profile(
         json!({"location": {"value": "ask", "isDefault": true}}),
     );
     send(&browser, cx, Msg::TogglePopover(Popover::SiteControls));
-    browser.click(cx, "site-more");
-    assert!(browser.bounds(cx, "site-settings").is_some());
-    browser.click(cx, "site-settings");
+    browser.pick_from_menu(cx, "site-more", Some("site-settings"));
     assert!(
         browser
             .host
@@ -135,8 +133,7 @@ fn clicking_site_settings_in_site_controls_opens_that_sites_page_on_its_profile(
         json!({"camera": {"value": "ask", "isDefault": true}}),
     );
     send(&browser, cx, Msg::TogglePopover(Popover::SiteControls));
-    browser.click(cx, "site-more");
-    browser.click(cx, "site-settings");
+    browser.pick_from_menu(cx, "site-more", Some("site-settings"));
     cx.run_until_parked();
     assert_eq!(
         settings
@@ -204,8 +201,7 @@ fn clicking_site_settings_from_incognito_opens_the_original_profiles_site_page(
         .clone();
     incognito.host.set_site_panel(tab, SitePanel::default());
     send(&incognito, cx, Msg::TogglePopover(Popover::SiteControls));
-    incognito.click(cx, "site-more");
-    incognito.click(cx, "site-settings");
+    incognito.pick_from_menu(cx, "site-more", Some("site-settings"));
     let settings = open_settings_for(&incognito.host, cx);
     assert_eq!(shown_profile(cx, settings), Some(work));
     assert_eq!(
@@ -256,8 +252,9 @@ fn extension_menus_open_chrome_extensions_pages(cx: &mut TestAppContext) {
             let state = browser.state();
             let window = state.window(browser.window.as_str()).expect("window");
             let layout = view.layout.as_ref().expect("layout");
-            let sections = crate::sidebar::model::Sections::default();
+            let sections = std::rc::Rc::new(crate::sidebar::model::Sections::default());
             let c = Chrome {
+                drag_source: Default::default(),
                 state: &state,
                 window,
                 active: None,
