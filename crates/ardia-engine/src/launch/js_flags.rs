@@ -40,6 +40,25 @@ pub(super) fn merge(args: &mut Vec<String>) {
             "--memory-reducer-delay-ms=4000".to_owned(),
         ]);
     }
+    let names_size_policy = |flag: &str| {
+        let flag = flag
+            .split('=')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('-')
+            .replace('_', "-");
+        matches!(
+            flag.as_str(),
+            "optimize-for-size" | "no-optimize-for-size" | "nooptimize-for-size"
+        )
+    };
+    if !overrides
+        .iter()
+        .flat_map(|group| group.split(','))
+        .any(names_size_policy)
+    {
+        flags.push("--no-optimize-for-size".to_owned());
+    }
     flags.extend(overrides);
     args.push(format!("--js-flags={}", flags.join(" ")));
 }
@@ -58,9 +77,13 @@ mod tests {
             "--memory-reducer-delay-ms=5000",
         ] {
             let mut options = LaunchOptions::new("/tmp/x");
-            let group = format!("--js-flags=--trace-gc,{override_flag},--expose-gc");
-            options.extra_switches.push(group.clone());
-            assert!(options.to_args().contains(&group));
+            let group = format!("--trace-gc,{override_flag},--expose-gc");
+            options.extra_switches.push(format!("--js-flags={group}"));
+            assert!(
+                options
+                    .to_args()
+                    .contains(&format!("--js-flags=--no-optimize-for-size {group}"))
+            );
         }
     }
 
@@ -82,7 +105,28 @@ mod tests {
             .collect();
         assert_eq!(
             flags,
-            ["--js-flags=--trace-gc --memory_reducer_gc_count=2 --no_memory_reducer_limit_based"]
+            [
+                "--js-flags=--no-optimize-for-size --trace-gc --memory_reducer_gc_count=2 --no_memory_reducer_limit_based"
+            ]
         );
+    }
+
+    #[test]
+    fn an_explicit_optimize_for_size_override_skips_the_default_size_flag() {
+        for override_flag in [
+            "--optimize-for-size",
+            "--no_optimize_for_size",
+            "--nooptimize-for-size",
+        ] {
+            let mut options = LaunchOptions::new("/tmp/x");
+            options
+                .extra_switches
+                .push(format!("--js-flags=--no-memory-reducer {override_flag}"));
+            assert!(
+                options
+                    .to_args()
+                    .contains(&format!("--js-flags=--no-memory-reducer {override_flag}"))
+            );
+        }
     }
 }

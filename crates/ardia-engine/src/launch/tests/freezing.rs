@@ -126,13 +126,16 @@ fn web_pages_keep_v8s_memory_reducer_unless_a_switch_asks() {
             .cloned()
             .collect()
     };
-    let defaults = "--js-flags=--no-memory-reducer-limit-based --gc-memory-reducer-start-delay-ms=4000 --memory-reducer-delay-ms=4000";
+    let defaults = "--js-flags=--no-memory-reducer-limit-based --gc-memory-reducer-start-delay-ms=4000 --memory-reducer-delay-ms=4000 --no-optimize-for-size";
     for options in [LaunchOptions::new("/tmp/x"), hidden_test_launch()] {
         assert_eq!(js_flags(&options.to_args()), strings(&[defaults]));
     }
     let mut asked = LaunchOptions::new("/tmp/x");
     asked.extra_switches = strings(&["--js-flags=--no-memory-reducer"]);
-    assert_eq!(js_flags(&asked.to_args()), asked.extra_switches);
+    assert_eq!(
+        js_flags(&asked.to_args()),
+        strings(&["--js-flags=--no-optimize-for-size --no-memory-reducer"])
+    );
 }
 
 const HANG_WATCHERS: [&str; 2] = ["EnableHangWatcher", "EnableHangWatcherOnGpuProcess"];
