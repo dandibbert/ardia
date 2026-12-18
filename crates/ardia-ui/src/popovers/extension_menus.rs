@@ -6,6 +6,7 @@ use crate::msg::{Emit, Msg};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
 use crate::popovers::extensions::WEB_STORE_URL;
 use crate::primitives::icons::Icon;
+use crate::settings::SettingsDestination;
 use crate::window::chrome::Chrome;
 
 fn open_tab(c: &Chrome, url: &str) -> Msg {
