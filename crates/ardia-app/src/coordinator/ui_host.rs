@@ -349,8 +349,8 @@ impl UiHost for AppCoordinator {
         if let Some(theme) = self.resting_icon_theme(tab, face.as_ref()) {
             return Some(theme);
         }
-        if face.is_some() {
-            return Some(IconTheme::Default);
+        if let Some(face) = face {
+            return face.icon.map(|_| IconTheme::Default);
         }
         let cached = self.bridge.lock().tab_icon_theme(&tab_id);
         cached.or(tab.live.icon_theme)
@@ -1056,6 +1056,10 @@ impl UiHost for AppCoordinator {
         AppCoordinator::media_artwork(self, profile, url)
     }
 
+    fn any_media_pip_open(&self) -> bool {
+        !self.bridge.lock().media.book.pip_open.is_empty()
+    }
+
     fn media_pip_open(&self, tab_id: &TabId) -> bool {
         self.media_pip_open_for(tab_id)
     }
@@ -1475,14 +1479,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn update_command(&self, command: ardia_ui::host::UpdateCommand) {
-        use ardia_ui::host::UpdateCommand;
-        let (scratch, background) = (self.config.scratch, self.config.background);
-        crate::updater::with(scratch, background, |updater| match command {
-            UpdateCommand::SetAutomatic(on) => updater.set_automatic(on),
-            UpdateCommand::SetChannel(channel) => updater.set_channel(channel),
-            UpdateCommand::Check => updater.check_now(),
-            UpdateCommand::Install => updater.install_now(),
-        });
+        crate::updater::command(self.config.scratch, self.config.background, command);
     }
 
     fn pending_update(&self) -> Option<ardia_ui::host::PendingUpdate> {
@@ -1838,6 +1835,10 @@ impl UiHost for AppCoordinator {
 
     fn settings_pane_shown(&self, pane: Option<&'static str>) {
         crate::webui_pages::settings_shown(pane);
+        #[cfg(target_os = "macos")]
+        if pane == Some("general") {
+            crate::updater::prepare_install();
+        }
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {

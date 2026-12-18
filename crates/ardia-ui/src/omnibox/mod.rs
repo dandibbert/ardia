@@ -472,18 +472,18 @@ pub fn www_guess(text: &str) -> Option<String> {
     .then(|| format!("https://www.{word}.com"))
 }
 
-fn inserted_many(before: &str, after: &str) -> bool {
-    after.chars().count() > before.chars().count() + 1
-}
-
 impl CommandPanel {
     pub fn new(cx: &mut gpui::App) -> Self {
+        Self::with_input(cx.new(|cx| {
+            TextInput::new("Search or enter address", cx)
+                .folding_pasted_lines()
+                .passing_idle_history()
+        }))
+    }
+
+    fn with_input(input: Entity<TextInput>) -> Self {
         CommandPanel {
-            input: cx.new(|cx| {
-                TextInput::new("Search or enter address", cx)
-                    .folding_pasted_lines()
-                    .passing_idle_history()
-            }),
+            input,
             result: SuggestionResult::default(),
             selected: None,
             scroll: gpui::ScrollHandle::new(),
@@ -806,7 +806,7 @@ impl CommandPanel {
             && let Some(by_space) = keyword
         {
             let Some(indexed) = self.prepare_suggestions(state, window, cx) else {
-                self.prevent_inline = deleting || inserted_many(&before, &next);
+                self.prevent_inline = deleting || selection::inserted_many(&before, &next);
                 self.typed = next;
                 self.edited = true;
                 self.defer_rows();
@@ -834,7 +834,7 @@ impl CommandPanel {
         if !self.remote_fits_typed() || self.remote_request(state, window).is_none() {
             self.forget_remote();
         }
-        let prevent = deleting || inserted_many(&before, &self.typed);
+        let prevent = deleting || selection::inserted_many(&before, &self.typed);
         self.rebuild(state, window, prevent, now, cx);
     }
 
@@ -1041,7 +1041,7 @@ impl CommandPanel {
         options.limit = SUGGESTION_LIMIT;
         options.prepared_actions = &self.actions;
         let groups = organize::groups::actions(state, window.as_str(), &self.typed);
-        options.group_actions = &groups;
+        groups.apply_to(&mut options);
         options.current_tab = current_tab;
         options.current_url = current_tab.and(active.map(|t| t.url.as_str()));
         options.prevent_inline = prevent_inline;
@@ -2100,17 +2100,18 @@ mod tests {
             .group
             .unwrap();
         let actions = crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
-            organize::groups::actions(&state, a.as_str(), "资料")
+            organize::groups::actions(&state, a.as_str(), "资料").other
         });
         assert_eq!(actions[0].title, "打开“设计资料”");
         assert_eq!(actions[1].title, "固定到“设计资料”");
-        let mirrored = organize::groups::actions(&state, b.as_str(), "资料");
+        let mirrored = organize::groups::actions(&state, b.as_str(), "资料").other;
         assert_ne!(mirrored[0].id, actions[0].id);
         assert!(organize::groups::run(&state, b.as_str(), &mirrored[0].id).is_some());
         assert!(organize::groups::run(&state, b.as_str(), &actions[0].id).is_none());
         let group = Arc::make_mut(Arc::make_mut(&mut state.groups).get_mut(&id).unwrap());
         group.profile_id = ardia_state::ProfileId::new("other");
-        assert!(organize::groups::actions(&state, a.as_str(), "资料").is_empty());
+        let hidden = organize::groups::actions(&state, a.as_str(), "资料");
+        assert!(hidden.exact_opens.is_empty() && hidden.other.is_empty());
         assert!(organize::groups::run(&state, a.as_str(), &actions[1].id).is_none());
     }
 
@@ -2381,9 +2382,9 @@ mod tests {
 
     #[test]
     fn pasting_several_characters_suppresses_inline_completion() {
-        assert!(inserted_many("", "git"));
-        assert!(!inserted_many("gi", "git"));
-        assert!(!inserted_many("git", "gi"));
+        assert!(selection::inserted_many("", "git"));
+        assert!(!selection::inserted_many("gi", "git"));
+        assert!(!selection::inserted_many("git", "gi"));
     }
 
     #[gpui::test]

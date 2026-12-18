@@ -32,6 +32,20 @@ def gn_sources(text):
 
 
 class DesktopLayerTests(unittest.TestCase):
+    def test_both_hosts_resolve_extension_source_at_open(self):
+        for path, arg, window in ((LINUX / 'ac_linux_app_host.cc', 'StringArg', 'window_handle'),
+                                  (WIN / 'host.cc', 'Text', 'parent')):
+            with self.subTest(host=path.name):
+                host = path.read_text()
+                start = host.index('void ' + ('Host::' if path.parent == WIN else '') + 'OpenExtensionView(')
+                opening = host[start:host.index('DesktopExtensionView::Open(' if path.parent == WIN
+                                               else 'AppExtensionView::Open(', start)]
+                self.assertIn(f'{arg}(args, "source")', opening)
+                self.assertRegex(opening, rf'Browser\* browser = ardia::desktop::ExtensionViewBrowser\(\s*'
+                                          rf'hosted_, extension_view_browsers_, {window}, profile, source,')
+                self.assertNotIn('ShownBrowserIn(', opening)
+                self.assertNotIn('.shown.empty()', opening)
+
     def test_every_source_is_built_exactly_once(self):
         listed = gn_sources((DESKTOP / 'BUILD.gn').read_text())
         self.assertEqual(len(listed), len(set(listed)))
@@ -95,6 +109,15 @@ class DesktopLayerTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
 class StandaloneHeaderTests(unittest.TestCase):
+    def test_extension_view_ownership_for_integer_and_pointer_windows(self):
+        compiler = os.environ.get('CXX', 'c++')
+        with tempfile.TemporaryDirectory(prefix='ardia-extension-view-') as scratch:
+            binary = pathlib.Path(scratch, 'extension_view_policy_test')
+            subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                            str(ROOT / 'tests/extension_view_policy_test.cc'), '-o', str(binary)],
+                           check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
     def test_each_plain_header_compiles_on_its_own(self):
         compiler = os.environ.get('CXX', 'c++')
         with tempfile.TemporaryDirectory(prefix='ardia-desktop-headers-') as scratch:
@@ -2223,6 +2246,7 @@ struct GURL {
 
 namespace net {
 constexpr int OK = 0;
+constexpr int LOAD_VALIDATE_CACHE = 1;
 struct NetworkTrafficAnnotationTag {};
 constexpr NetworkTrafficAnnotationTag DefineNetworkTrafficAnnotation(const char*, const char*) {
   return {};
@@ -2267,6 +2291,7 @@ struct URLResponseHead {
 }
 
 struct ResourceRequest {
+  int load_flags = 0;
   GURL url{""};
   std::string method;
   mojom::CredentialsMode credentials_mode = mojom::CredentialsMode::kOmit;
@@ -2520,6 +2545,7 @@ int main() {
 
     start(profile, 64, &shutting_down, &replies, &out);
     assert(network::g_active_loader != nullptr);
+    assert(network::g_active_loader->request->load_flags == net::LOAD_VALIDATE_CACHE);
     assert(network::g_active_loader->request->credentials_mode == network::mojom::CredentialsMode::kOmit);
     network::g_active_loader->Deliver(kAvifBody, "image/avif");
     assert(replies == 0);
