@@ -1423,9 +1423,9 @@ impl App {
 
                 #[cfg(any(test, feature = "test-support", debug_assertions))]
                 name: None,
-                element_arena: Rc::new(RefCell::new(Arena::new(1024 * 1024))),
+                element_arena: Rc::new(RefCell::new(Arena::new(256 * 1024))),
                 frame_demand_listener: FrameDemandListener::default(),
-                event_arena: Arena::new(1024 * 1024),
+                event_arena: Arena::new(64 * 1024),
                 event_arena_dirty: false,
 
                 #[cfg(any(test, gpui_leak_detection))]
@@ -1780,6 +1780,34 @@ impl App {
     /// multiple times in an update cycle and still result in a single redraw.
     pub fn refresh_windows(&mut self) {
         self.pending_effects.push_back(Effect::RefreshWindows);
+    }
+
+    #[allow(missing_docs)]
+    pub fn hot_reload_windows(&mut self) -> u64 {
+        let generation = self
+            .globals_by_type
+            .get(&TypeId::of::<crate::HotReloadGeneration>())
+            .and_then(|global| global.downcast_ref::<crate::HotReloadGeneration>())
+            .map_or(0, |current| current.0)
+            .wrapping_add(1);
+        self.set_global(crate::HotReloadGeneration(generation));
+        let mut leased = SmallVec::<[WindowId; 2]>::new();
+        for (id, window) in self.windows.iter_mut() {
+            match window.as_deref_mut() {
+                Some(window) => window.hot_reload(),
+                None => leased.push(id),
+            }
+        }
+        if !leased.is_empty() {
+            self.defer(move |cx| {
+                for id in leased {
+                    if let Some(Some(window)) = cx.windows.get_mut(id) {
+                        window.hot_reload();
+                    }
+                }
+            });
+        }
+        generation
     }
 
     /// Returns whether a window's last frame read this entity without drawing it as a view.
@@ -2297,6 +2325,11 @@ impl App {
             callback(cx);
             true
         }))
+    }
+
+    #[allow(missing_docs)]
+    pub fn trim_memory(&self) {
+        self.platform.trim_memory();
     }
 
     /// Returns the appearance of the application's windows.
@@ -3456,18 +3489,15 @@ impl App {
     /// Checks if the given action is bound in the current context, as defined by the app's current focus,
     /// the bindings in the element tree, and any global action listeners.
     pub fn is_action_available(&mut self, action: &dyn Action) -> bool {
-        let mut action_available = false;
         if let Some(window) = self.active_window()
             && let Ok(window_action_available) =
                 window.update(self, |_, window, cx| window.is_action_available(action, cx))
         {
-            action_available = window_action_available;
+            return window_action_available;
         }
 
-        action_available
-            || self
-                .global_action_listeners
-                .contains_key(&action.as_any().type_id())
+        self.global_action_listeners
+            .contains_key(&action.as_any().type_id())
     }
 
     /// Sets the menu bar for this application. This will replace any existing menu bar.
@@ -3573,21 +3603,25 @@ impl App {
     /// The entity drawing the active drag. A new one is made for each drag gesture, so it tells
     /// one gesture from the next even when both drag the same kind of value.
     pub fn active_drag_view_id(&self) -> Option<EntityId> {
+        crate::fast::dependencies::read_active_drag(self);
         self.active_drag.as_ref().map(|drag| drag.view.entity_id())
     }
 
     /// Is there currently something being dragged?
     pub fn has_active_drag(&self) -> bool {
+        crate::fast::dependencies::read_active_drag(self);
         self.active_drag.is_some()
     }
 
     #[allow(missing_docs)]
     pub fn active_drag_value<T: 'static>(&self) -> Option<&T> {
+        crate::fast::dependencies::read_active_drag(self);
         self.active_drag.as_ref()?.value.downcast_ref::<T>()
     }
 
     /// Gets the cursor style of the currently active drag operation.
     pub fn active_drag_cursor_style(&self) -> Option<CursorStyle> {
+        crate::fast::dependencies::read_active_drag(self);
         self.active_drag.as_ref().and_then(|drag| drag.cursor_style)
     }
 
@@ -3601,7 +3635,8 @@ impl App {
             }) {
                 self.platform_owned_drag = None;
             }
-            window.refresh();
+            self.ambient_changed::<crate::fast::dependencies::ambient::ActiveDrag>();
+            window.request_redraw();
             true
         } else {
             false
@@ -3860,6 +3895,7 @@ impl App {
         if !dropped.as_ref().is_some_and(|ids| ids.is_empty()) {
             for window in self.windows.values_mut().flatten() {
                 window.note_atlas_drops(dropped.as_deref());
+                window.sweep_atlas_images_outside_draw(true);
             }
         }
         if let Some(window) = current_window {
@@ -4404,6 +4440,9 @@ pub struct AnyDrag {
     /// Whether the drag is handed to the platform as soon as the pointer is over a native view,
     /// not only when it leaves the window. Set for file drags.
     pub external_payload_over_native_views: bool,
+
+    #[allow(missing_docs)]
+    pub source_window: Option<WindowId>,
 }
 
 /// Lazily resolves the payload handed to the platform when an internal drag is

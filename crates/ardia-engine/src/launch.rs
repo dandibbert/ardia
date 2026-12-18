@@ -11,12 +11,16 @@ pub const TAB_FREEZING_ENV: &str = "ARDIA_TAB_FREEZING";
 pub const TAB_FREEZING: &str = "InfiniteTabsFreezing";
 
 pub const FROZEN_TAB_MEMORY_POLL: &str = "MemoryMeasurementInFreezingPolicy";
-const DISABLED_FEATURES: &str = "MacAppCodeSignClone,DevToolsAcceptDebuggingConnections,AutofillAiWalletPrivatePasses,SettingsGlowupJourneys,AsyncLiveResize,MemoryMeasurementInFreezingPolicy";
-const ENABLED_FEATURES: &str = "WebContentsDiscard,BrowserInitiatedAutomaticPictureInPicture,MacOcclusionForceShutoff,V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,\
-ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true,CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/0s";
+const DISABLED_FEATURES: &str = "MacAppCodeSignClone,DevToolsAcceptDebuggingConnections,AutofillAiWalletPrivatePasses,SettingsGlowupJourneys,AsyncLiveResize,MemoryMeasurementInFreezingPolicy,\
+OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OptimizationHints,OptimizationTargetPrediction,HistoryEmbeddings,SegmentationPlatform,\
+LensOverlay,Compose,TabOrganization,ShoppingList,BrowsingTopics,InterestGroupStorage,AttributionReportingCrossAppWeb,ScalableFrameEviction,TabHoverCardImages";
+const ENABLED_FEATURES: &str = "WebContentsDiscard,BrowserInitiatedAutomaticPictureInPicture,MacOcclusionForceShutoff,HoldCompositorWhileOccluded:hold_for/120s,V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,\
+ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true,CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/0s,\
+LazyKeyedServiceInstantiation,DeferSpellcheckInitialization";
 pub const UNFOCUSED_FULL_SCREEN_REFUSAL: &str = "SuppressFullscreenFromUnfocusedView";
 pub const NATIVE_SHARE_PICKER: &str = "UseSCContentSharingPicker";
 pub const MIDDLE_CLICK_AUTOSCROLL: &str = "HeliumMiddleClickAutoscroll";
+pub const PWA_NAVIGATION_CAPTURING: &str = "PwaNavigationCapturing";
 pub const ENERGY_SAVER_KEEPS_FULL_FRAME_RATE: &str = "--energy-saver-fps-limit=9001";
 pub const PROFILE_DISK_CACHE_BYTES: u32 = 512 * 1024 * 1024;
 const AUTO_ACCEPT_PREFIXES: &[&str] = &[
@@ -113,6 +117,10 @@ impl LaunchOptions {
             ENERGY_SAVER_KEEPS_FULL_FRAME_RATE.into(),
             disk_cache_size_switch(),
         ];
+        if cfg!(target_os = "macos") {
+            args.push("--enable-features=AlignWakeUps,TimerSlackMac".into());
+            args.push(format!("--disable-features={PWA_NAVIGATION_CAPTURING}"));
+        }
         if self.native_share_picker {
             args.push(format!("--enable-features={NATIVE_SHARE_PICKER}"));
         }
@@ -547,6 +555,52 @@ mod tests {
             .flat_map(|list| list.split(','))
             .map(str::to_owned)
             .collect()
+    }
+
+    #[test]
+    fn chromes_unused_background_services_stay_off_without_touching_web_platform_features() {
+        let disabled = disabled_features(&LaunchOptions::new("/tmp/x").to_args());
+        for service in [
+            "OptimizationGuideModelDownloading",
+            "OptimizationHints",
+            "SegmentationPlatform",
+            "BrowsingTopics",
+            "InterestGroupStorage",
+            "Compose",
+            "LensOverlay",
+            "ScalableFrameEviction",
+            "TabHoverCardImages",
+        ] {
+            assert!(
+                disabled.contains(&service.to_owned()),
+                "{service} stays off"
+            );
+        }
+        let enabled = enabled_features(&LaunchOptions::new("/tmp/x").to_args());
+        for lazy in [
+            "LazyKeyedServiceInstantiation",
+            "DeferSpellcheckInitialization",
+        ] {
+            assert!(enabled.contains(&lazy.to_owned()), "{lazy} is on");
+            assert!(
+                !disabled.contains(&lazy.to_owned()),
+                "{lazy} is not also off"
+            );
+        }
+        for kept in [
+            "MediaRouter",
+            "ReadAnything",
+            "WebAuthentication",
+            "WebGPUService",
+            "ExtensionsManifestV3Only",
+            "SafeBrowsing",
+            "PasswordManager",
+        ] {
+            assert!(
+                !disabled.iter().any(|name| name == kept),
+                "{kept} is untouched"
+            );
+        }
     }
 
     fn hidden_test_launch() -> LaunchOptions {
@@ -989,6 +1043,11 @@ mod tests {
         assert!(!args.contains(&"--use-mock-keychain".to_string()));
         assert!(!args.contains(&"--mute-audio".to_string()));
         assert!(!args.contains(&"--ardia-background".to_string()));
+        assert_eq!(
+            disabled_features(&args).contains(&PWA_NAVIGATION_CAPTURING.to_owned()),
+            cfg!(target_os = "macos"),
+            "{args:?}"
+        );
     }
 
     #[test]
