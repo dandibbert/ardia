@@ -262,7 +262,7 @@ fn toolbar_field_action_insets_follow_the_button_size(cx: &mut TestAppContext) {
         );
         browser.redraw(cx);
         let field = browser.drawn(cx, "url-field");
-        let button = browser.drawn(cx, "url-site-controls");
+        let button = browser.drawn(cx, "url-copy");
         assert_eq!(field.right() - button.right(), button.top() - field.top());
     }
 }

@@ -21,7 +21,10 @@ pub fn supported(event: &str) -> bool {
         || Command::parse_id(event).is_some_and(|(command, arg)| {
             arg.is_none()
                 && crate::settings::SettingsDestination::from_command(command, None, None).is_none()
-                && !matches!(command, Command::PluginInspector | Command::Quit)
+                && !matches!(
+                    command,
+                    Command::ManageExtensions | Command::PluginInspector | Command::Quit
+                )
         })
 }
 
