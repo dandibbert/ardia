@@ -757,6 +757,7 @@ fn new_img_interactivity(
         tooltip_show_delay: None,
         window_control: None,
         hitbox_behavior: Default::default(),
+        hit_outset: Default::default(),
         tab_index: None,
         tab_group: false,
         tab_stop: false,
@@ -968,6 +969,7 @@ impl DerefMut for Stateful<Img> {
     }
 }
 
+#[derive(Default)]
 struct ImgState {
     frame_index: usize,
     last_frame_time: Option<Instant>,
@@ -1106,15 +1108,7 @@ impl Element for Img {
             return (layout_id, layout_state);
         }
 
-        window.with_optional_element_state(global_id, |state, window| {
-            let mut state = state.map(|state| {
-                state.unwrap_or(ImgState {
-                    frame_index: 0,
-                    last_frame_time: None,
-                    started_loading: None,
-                })
-            });
-
+        window.with_optional_state_mut::<ImgState, _>(global_id, |mut state, window| {
             let mut frame_index = state.as_ref().map(|state| state.frame_index).unwrap_or(0);
 
             let layout_id = interactivity.request_layout(
@@ -1215,7 +1209,7 @@ impl Element for Img {
 
             layout_state.frame_index = frame_index;
 
-            ((layout_id, layout_state), state)
+            (layout_id, layout_state)
         })
     }
 

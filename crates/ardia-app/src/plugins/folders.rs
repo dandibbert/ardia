@@ -244,7 +244,7 @@ pub fn config_dir_for(data_dir: &Path, scratch: bool) -> PathBuf {
     if scratch {
         return data_dir.join("config");
     }
-    let config_home = std::env::var_os("XDG_CONFIG_HOME").filter(|_| cfg!(target_os = "linux"));
+    let config_home = platform::config_home();
     user_config_dir(config_home.as_deref(), home_dir().as_deref())
         .unwrap_or_else(|| data_dir.join("config"))
 }
@@ -255,6 +255,62 @@ fn user_config_dir(config_home: Option<&std::ffi::OsStr>, home: Option<&Path>) -
         .filter(|dir| dir.is_absolute())
         .or_else(|| home.map(|home| home.join(".config")))
         .map(|config| config.join("ardia"))
+}
+
+pub fn command_line_config_dir(config_dir: &Path, data_dir: Option<&Path>) -> Option<PathBuf> {
+    let own_folder = data_dir.is_some_and(|data| config_dir == data.join("config"));
+    (platform::COMMAND_LINE_NESTS_CONFIG && !own_folder)
+        .then(|| nested_config_dir(config_dir, std::env::var_os("ARDIA_CONFIG_HOME").as_deref()))
+}
+
+fn nested_config_dir(config_dir: &Path, config_home: Option<&std::ffi::OsStr>) -> PathBuf {
+    user_config_dir(config_home, None)
+        .unwrap_or_else(|| config_dir.to_owned())
+        .join("config")
+}
+
+pub struct FoundFile {
+    pub path: PathBuf,
+    pub ignored: usize,
+}
+
+pub fn hooks_file(config_dir: &Path, data_dir: &Path) -> FoundFile {
+    let nested = command_line_config_dir(config_dir, Some(data_dir));
+    let home = nested
+        .is_some()
+        .then(|| user_config_dir(None, home_dir().as_deref()))
+        .flatten();
+    first_present(
+        ardia_state::automation_rules::HOOKS_FILE,
+        std::iter::once(config_dir.to_owned())
+            .chain(nested)
+            .chain(home),
+    )
+    .unwrap_or_else(|| FoundFile {
+        path: config_dir.join(ardia_state::automation_rules::HOOKS_FILE),
+        ignored: 0,
+    })
+}
+
+fn is_absent(path: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    std::fs::symlink_metadata(path)
+        .is_err_and(|error| matches!(error.kind(), NotFound | NotADirectory))
+}
+
+pub(crate) fn first_present(
+    name: &str,
+    folders: impl Iterator<Item = PathBuf>,
+) -> Option<FoundFile> {
+    let mut present: Vec<PathBuf> = Vec::new();
+    for path in folders.map(|folder| folder.join(name)) {
+        if !present.contains(&path) && !is_absent(&path) {
+            present.push(path);
+        }
+    }
+    let ignored = present.len().saturating_sub(1);
+    let path = present.into_iter().next()?;
+    Some(FoundFile { path, ignored })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

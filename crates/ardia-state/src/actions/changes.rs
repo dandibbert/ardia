@@ -62,6 +62,7 @@ pub struct ChangeSet {
     pub history_deleted_profiles: Vec<ProfileId>,
     pub groups: Vec<GroupId>,
     pub closed_cast_dialogs: Vec<i32>,
+    pub forgotten_tabs: Vec<TabId>,
     pub splits: Vec<SplitId>,
     pub cosmetic_only: bool,
     pub in_memory: bool,
@@ -80,6 +81,7 @@ impl Default for ChangeSet {
             history_deleted_profiles: Vec::new(),
             groups: Vec::new(),
             closed_cast_dialogs: Vec::new(),
+            forgotten_tabs: Vec::new(),
             splits: Vec::new(),
             cosmetic_only: true,
             in_memory: false,
@@ -230,6 +232,11 @@ impl ChangeSet {
         if !std::sync::Arc::ptr_eq(&before.groups, &after.groups) {
             self.note(Topics::GROUPS, false);
         }
+        if !std::sync::Arc::ptr_eq(&before.persisted, &after.persisted)
+            && before.persisted.parked_pins != after.persisted.parked_pins
+        {
+            self.note(Topics::PINS, false);
+        }
     }
 
     pub fn touches_tab(&self, id: &str) -> bool {
@@ -262,5 +269,66 @@ impl ChangeSet {
         extend_unique(&mut self.profiles, &other.profiles);
         extend_unique(&mut self.groups, &other.groups);
         extend_unique(&mut self.splits, &other.splits);
+    }
+}
+
+pub(super) fn settle_selection(state: &mut BrowserState, window: &WindowId) -> bool {
+    let Some(w) = state.windows.get(window) else {
+        return false;
+    };
+    if w.chrome.selection.is_empty() && w.chrome.selection_anchor.is_none() {
+        return false;
+    }
+    let profile = w.profile_id.clone();
+    let keep = |id: &TabId| {
+        state.tabs.get(id).is_some_and(|tab| {
+            tab.window_id == *window && tab.profile_id == profile && !tab.live.peek
+        })
+    };
+    if w.chrome.selection_anchor.as_ref() == w.chrome.selection.first()
+        && w.chrome.selection.iter().all(keep)
+    {
+        return false;
+    }
+    let Some(w) = Arc::make_mut(&mut state.windows).get_mut(window) else {
+        return false;
+    };
+    let chrome = &mut Arc::make_mut(w).chrome;
+    retain_selection(&mut chrome.selection, &mut chrome.selection_anchor, keep);
+    true
+}
+
+fn retain_selection<T: Clone>(
+    selection: &mut Vec<T>,
+    anchor: &mut Option<T>,
+    keep: impl FnMut(&T) -> bool,
+) {
+    selection.retain(keep);
+    *anchor = selection.first().cloned();
+}
+
+#[cfg(any(test, kani))]
+fn check_selection(mask: u8) {
+    let mut rows = vec![0u8, 1, 2];
+    let mut anchor = Some(0);
+    retain_selection(&mut rows, &mut anchor, |id| mask & (1 << id) != 0);
+    assert_eq!(anchor, rows.first().copied());
+    assert_eq!(rows.len(), mask.count_ones() as usize);
+    for i in 0..3 {
+        assert_eq!(rows.contains(&i), mask & (1 << i) != 0);
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(5)]
+fn surviving_selection() {
+    check_selection(kani::any::<u8>() & 7);
+}
+
+#[test]
+fn anchor_follows_the_first_survivor() {
+    for mask in 0..8 {
+        check_selection(mask);
     }
 }

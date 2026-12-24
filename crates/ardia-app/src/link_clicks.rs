@@ -344,6 +344,18 @@ impl AppCoordinator {
             .note_click(url, blank_window, mouse, Instant::now());
     }
 
+    pub(crate) fn note_offered_link_click(&self, offer: &ardia_engine::TabOffer) {
+        let Some(opener) = offer.opener.filter(|_| offer.from_click) else {
+            return;
+        };
+        self.bridge
+            .lock()
+            .link_notes
+            .entry(opener)
+            .or_default()
+            .note(&offer.url, false, Instant::now());
+    }
+
     pub(crate) fn shelve_blocked_link_peek(&self, event: &ardia_engine::EngineEvent) {
         let (tab, url) = match event {
             ardia_engine::EngineEvent::UrlChanged { tab, url } => (*tab, url),
@@ -435,7 +447,7 @@ impl AppCoordinator {
         &self,
         pending: &crate::events_pump::PendingLink,
     ) -> bool {
-        if !cfg!(target_os = "macos") || pending.disposition != "window" || self.config.background {
+        if !Self::SUPPORTS_APP_SHIMS || pending.disposition != "window" || self.config.background {
             return false;
         }
         let state = self.store.snapshot();

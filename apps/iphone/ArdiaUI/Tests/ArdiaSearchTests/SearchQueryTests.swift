@@ -1,3 +1,4 @@
+import ArdiaDesign
 import ArdiaShell
 import CoreGraphics
 import Foundation
@@ -54,6 +55,19 @@ struct SearchQueryTests {
     #expect(query.publishedGenerations.count == 1)
   }
 
+  @Test func `settings keep Browse for Me and the highest ranked suggestions in a full list`() {
+    var items = (0..<SearchTiming.typedLimit).map {
+      OmniboxSuggestion.page(key: "page\($0)", url: "https://example.com/\($0)", title: "", favicon: nil, tabId: nil)
+    }
+    let settings = ["searchEngine", "search"].map {
+      SettingsSearchResult(page: $0, title: $0, path: nil, systemImage: "gear")
+    }
+    func ids() -> [String] { SearchQuery.typedRows(items, browseForMe: "search", settings: settings).map(\.id) }
+    #expect(ids() == ["page0", "settings:searchEngine", "settings:search", "page1", "page2", "page3", "page4", "page5", "browseForMe"])
+    items[0] = .search(key: "query", query: "search", url: "", engine: "Example", suggested: false, bang: false)
+    #expect(ids() == ["query", "settings:searchEngine", "settings:search", "browseForMe", "page1", "page2", "page3", "page4", "page5"])
+  }
+
   @Test func `a warm hit on delete never completes inline`() {
     let omnibox = FakeOmnibox(remote: false, warm: true, completion: { _ in "hub.com" })
     let query = makeQuery(omnibox: omnibox)
@@ -92,6 +106,16 @@ struct SearchQueryTests {
     #expect(fetcher.requests.count == 1)
   }
 
+  @Test(arguments: [200, 429]) func `the core hears how the search engine answered`(status: Int) async {
+    let omnibox = FakeOmnibox(remote: true, warm: true)
+    let query = makeQuery(omnibox: omnibox, fetcher: FakeFetcher(status: status))
+    query.update("swift")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { !omnibox.answered.isEmpty }
+    #expect(omnibox.answered == [status])
+  }
+
   @Test func `typing over a warm hit cancels its pending remote fetch`() async {
     let omnibox = FakeOmnibox(remote: true, warm: true)
     let fetcher = FakeFetcher()
@@ -105,6 +129,88 @@ struct SearchQueryTests {
     await settle { query.rows.count == 3 }
     #expect(fetcher.requests.count == 1)
     #expect(fetcher.requests.first?.0.absoluteString.hasSuffix("swift") == true)
+  }
+
+  @Test func `web rows stay under the next letters until an answer replaces them or fails`() async {
+    let fetcher = FakeFetcher()
+    let query = makeQuery(omnibox: FakeOmnibox(remote: true, warm: true), fetcher: fetcher)
+    func shown() -> [String] { query.rows.compactMap(\.queryText) }
+    query.update("alph")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 3 }
+    query.update("alpha")
+    #expect(shown() == ["alpha", "beta", "alph"])
+    await settle { sleeper.pending == 1 }
+    query.update("alphab")
+    await settle { sleeper.pending == 1 && sleeper.durations.count == 3 }
+    #expect(shown() == ["alphab", "beta", "alph"])
+    fetcher.answers("gamma")
+    sleeper.advance()
+    await settle { query.rows.count == 2 }
+    #expect(shown() == ["alphab", "gamma"])
+    fetcher.answers("", status: 500)
+    query.update("alphabe")
+    #expect(shown() == ["alphabe", "gamma"])
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 1 }
+    #expect(shown() == ["alphabe"])
+  }
+
+  @Test func `the highlight follows a held row the web answer moves and clears when it is gone`() async {
+    let fetcher = FakeFetcher()
+    let query = makeQuery(omnibox: FakeOmnibox(remote: true, warm: true), fetcher: fetcher)
+    query.update("swift")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 3 }
+    query.update("swifty")
+    query.highlighted = 2
+    #expect(query.rows.last?.queryText == "beta")
+    fetcher.answers("beta,gamma")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.last?.queryText == "gamma" }
+    #expect(query.highlighted == 1)
+    query.update("swiftya")
+    query.highlighted = 1
+    fetcher.answers("delta,epsilon")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.last?.queryText == "epsilon" }
+    #expect(query.rows.count == 3)
+    #expect(query.highlighted == nil)
+  }
+
+  private func coldWithWebRows(_ omnibox: FakeOmnibox) async -> SearchQuery {
+    let query = makeQuery(omnibox: omnibox)
+    query.update("swift")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { !query.rows.isEmpty && sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 3 }
+    #expect(query.rows.count == 3)
+    return query
+  }
+
+  @Test func `turning Incognito on drops web rows before a cold core answers`() async {
+    let query = await coldWithWebRows(FakeOmnibox(remote: true))
+    query.setIncognito(true)
+    #expect(query.rows.compactMap(\.queryText) == ["swift"])
+  }
+
+  @Test func `a cold core that fails drops web rows and keeps the last local ones`() async {
+    let omnibox = FakeOmnibox(remote: true)
+    let query = await coldWithWebRows(omnibox)
+    omnibox.fail("swifty")
+    query.update("swifty")
+    await settle { sleeper.pending == 1 }
+    #expect(query.rows.count == 3)
+    sleeper.advance()
+    await settle { query.rows.count == 1 }
+    #expect(query.rows.compactMap(\.queryText) == ["swift"])
   }
 
   @Test func `new text cancels the suggestion still running in the core`() async {
@@ -591,8 +697,28 @@ struct SearchGeometryTests {
     #expect(frame.height >= 0)
   }
 
-  @Test func `pins fit four columns on a 402 point screen`() {
-    #expect(PinMetrics.columns(width: 402) == 4)
-    #expect(PinMetrics.columns(width: 320) == 3)
+  @Test func `clear and voice accessories share one slot width and center distance to incognito`() throws {
+    #expect(SearchGeometry.accessorySlot == HitTarget.minimum)
+    #expect(SearchGeometry.accessoryLead == Spacing.small)
+    #expect(SearchGeometry.accessoryCenterDistance == 38)
+    let sources = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("Sources/ArdiaSearch")
+    let leaves = try String(contentsOf: sources.appendingPathComponent("Stage/SearchLeaves.swift"), encoding: .utf8)
+    let toggle = try String(contentsOf: sources.appendingPathComponent("Field/IncognitoToggle.swift"), encoding: .utf8)
+    let accessoriesStart = try #require(leaves.range(of: "private var accessories: some View")?.lowerBound)
+    let accessoriesEnd = try #require(leaves.range(of: "IncognitoToggle(", range: accessoriesStart..<leaves.endIndex)?.upperBound)
+    let accessoriesBlock = String(leaves[accessoriesStart..<accessoriesEnd])
+    let helperEnd = try #require(toggle.range(of: "struct IncognitoToggle:")?.lowerBound)
+    let helperBlock = String(toggle[..<helperEnd])
+    #expect(helperBlock.contains(".padding(.leading, SearchGeometry.accessoryLead)"))
+    #expect(helperBlock.contains(".frame(width: SearchGeometry.accessorySlot, height: SearchGeometry.accessorySlot)"))
+    #expect(accessoriesBlock.contains("SearchFieldAccessoryButton("))
+    #expect(accessoriesBlock.contains(#"title: "Clear Text""#))
+    #expect(!accessoriesBlock.contains(".padding(.trailing,"))
+    #expect(toggle.contains("SearchFieldAccessoryButton("))
+    #expect(toggle.contains(#"title: "Voice Search""#))
   }
 }

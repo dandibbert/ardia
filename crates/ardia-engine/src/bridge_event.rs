@@ -39,6 +39,13 @@ fn number(event: &Value, field: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn positive(event: &Value, field: &str) -> Option<f64> {
+    event
+        .get(field)
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n > 0.0)
+}
+
 fn integer(event: &Value, field: &str) -> i32 {
     event
         .get(field)
@@ -60,6 +67,41 @@ fn list(event: &Value, field: &str) -> Vec<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LinkActivation {
+    #[default]
+    Normal,
+    Background,
+    Token(String),
+}
+
+impl LinkActivation {
+    pub fn valid_token(token: &str) -> bool {
+        (1..=1024).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+
+    pub fn from_wire(token: Option<&Value>, focus: Option<&Value>) -> Self {
+        if !crate::platform::XDG_ACTIVATION {
+            return Self::Normal;
+        }
+        if focus.and_then(Value::as_bool) == Some(false) {
+            return Self::Background;
+        }
+        token
+            .and_then(Value::as_str)
+            .filter(|t| Self::valid_token(t))
+            .map_or(Self::Normal, |t| Self::Token(t.to_owned()))
+    }
+
+    pub fn take_for_link(&mut self) -> Self {
+        if *self == Self::Background {
+            Self::Background
+        } else {
+            std::mem::take(self)
+        }
+    }
 }
 
 fn url_sender(event: &Value) -> Option<crate::events::UrlSender> {
@@ -263,6 +305,7 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         },
         "windowClosed" => EngineEvent::WindowClosed { window: window? },
         "openUrls" => EngineEvent::OpenUrls {
+            activation: LinkActivation::from_wire(event.get("activationToken"), event.get("focus")),
             urls: list(event, "urls")
                 .iter()
                 .filter_map(|url| url.as_str().map(str::to_owned))
@@ -273,7 +316,14 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             url: Some(text(event, "url")).filter(|url| !url.is_empty())?,
         },
         "reopen" => EngineEvent::DockReopen,
-        "openWindow" => EngineEvent::WindowRequested,
+        "openWindow" => EngineEvent::WindowRequested {
+            private: flag(event, "private"),
+            urls: list(event, "urls")
+                .iter()
+                .filter_map(|url| url.as_str().map(str::to_owned))
+                .collect(),
+            activation: LinkActivation::from_wire(event.get("activationToken"), event.get("focus")),
+        },
         "menuCommand" => EngineEvent::MenuCommand {
             command: text(event, "command"),
             arg: optional_text(event, "arg"),
@@ -454,6 +504,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
                 width: number(event, "width"),
                 height: number(event, "height"),
             },
+            content_scale: positive(event, "scale"),
         },
         "resizeAck" => EngineEvent::ResizeAcked {
             tab,
@@ -537,6 +588,27 @@ mod tests {
 
     fn decoded(value: Value) -> Option<EngineEvent> {
         decode_bridge_event(&value.to_string())
+    }
+
+    #[test]
+    fn a_preferred_size_carries_the_scale_the_engine_draws_it_at() {
+        let size = |event: Value| match decoded(event) {
+            Some(EngineEvent::PreferredSizeChanged {
+                size,
+                content_scale,
+                ..
+            }) => (size.width, size.height, content_scale),
+            other => panic!("not a preferred size: {other:?}"),
+        };
+        let event = |scale: Value| json!({ "event": "preferredSize", "tab": 7, "width": 320, "height": 480, "scale": scale });
+        assert_eq!(size(event(json!(1.1))), (320.0, 480.0, Some(1.1)));
+        for unusable in [json!(0), json!(-1.5), json!("1.1"), Value::Null] {
+            assert_eq!(size(event(unusable)), (320.0, 480.0, None));
+        }
+        assert_eq!(
+            size(json!({ "event": "preferredSize", "tab": 7, "width": 320, "height": 480 })),
+            (320.0, 480.0, None)
+        );
     }
 
     #[test]
@@ -874,11 +946,36 @@ mod tests {
         );
         assert_eq!(
             decoded(json!({"event": "openWindow"})),
-            Some(EngineEvent::WindowRequested)
+            Some(EngineEvent::WindowRequested {
+                private: false,
+                urls: Vec::new(),
+                activation: Default::default()
+            })
+        );
+        assert_eq!(
+            decoded(json!({
+                "event": "openWindow",
+                "private": true,
+                "urls": ["https://a", 3, "https://b"]
+            })),
+            Some(EngineEvent::WindowRequested {
+                private: true,
+                urls: vec!["https://a".into(), "https://b".into()],
+                activation: Default::default()
+            })
+        );
+        assert_eq!(
+            decoded(json!({"event": "openWindow", "private": "yes"})),
+            Some(EngineEvent::WindowRequested {
+                private: false,
+                urls: Vec::new(),
+                activation: Default::default()
+            })
         );
         assert_eq!(
             decoded(json!({"event": "openUrls", "urls": ["https://a", 3]})),
             Some(EngineEvent::OpenUrls {
+                activation: Default::default(),
                 urls: vec!["https://a".into()],
                 sender: None
             })
@@ -888,6 +985,7 @@ mod tests {
                 json!({"event": "openUrls", "urls": ["https://b"], "bundleId": "com.hnc.Discord", "appName": "Discord"})
             ),
             Some(EngineEvent::OpenUrls {
+                activation: Default::default(),
                 urls: vec!["https://b".into()],
                 sender: Some(crate::events::UrlSender {
                     bundle_id: Some("com.hnc.Discord".into()),

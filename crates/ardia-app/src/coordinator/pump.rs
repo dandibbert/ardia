@@ -158,6 +158,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn effect(&self, effect: ShellEffect) {
+        self.show_held_windows_to_focus(&effect);
         self.effects.lock().push(effect);
         self.wake();
     }
@@ -192,6 +193,16 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_store_update(&self, update: &Update) {
+        if update
+            .changes
+            .topics
+            .intersects(Topics::WINDOWS | Topics::CHROME)
+        {
+            self.bridge
+                .lock()
+                .pin_handoffs
+                .note_selections(update.revision, &update.state);
+        }
         for &id in &update.changes.closed_cast_dialogs {
             if self.side.is_owner() {
                 self.close_cast_dialog(id);
@@ -250,7 +261,16 @@ impl AppCoordinator {
         }
         if topics.intersects(Topics::SETTINGS) {
             self.post(|coordinator| coordinator.sync_control_server());
-            self.post(|coordinator| coordinator.note_lifecycle_settings());
+            let everywhere = update.state.settings.block_autoplay_everywhere;
+            self.post(move |coordinator| {
+                coordinator
+                    .bridge
+                    .lock()
+                    .media
+                    .autoplay
+                    .set_default(everywhere);
+                coordinator.note_lifecycle_settings();
+            });
             let hides = update.state.settings.hide_toolbar_while_scrolling;
             self.post(move |coordinator| coordinator.sync_page_scroll_direction(hides));
         }
@@ -272,6 +292,27 @@ impl AppCoordinator {
         self.launch_tail
             .lock()
             .push(crate::counted::Counted::new(Box::new(job)));
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn once_a_window_is_visible(
+        &self,
+        job: impl FnOnce(&AppCoordinator) + Send + 'static,
+    ) {
+        let mut waiting = self.until_window_visible.lock();
+        if let Some(waiting) = waiting.as_mut() {
+            waiting.push(crate::counted::Counted::new(Box::new(job)));
+            return;
+        }
+        drop(waiting);
+        job(self);
+    }
+
+    pub(crate) fn window_became_visible(&self) {
+        let waiting = self.until_window_visible.lock().take();
+        for job in waiting.into_iter().flatten() {
+            job.run(|job| job(self));
+        }
     }
 
     fn run_launch_tail(&self) {
@@ -301,8 +342,8 @@ impl AppCoordinator {
         }
         let mut showing_windows = false;
         for _ in 0..MAX_PUMP_ROUNDS {
-            let events = self.feed.take_counted();
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
+            let events = self.feed.take_counted();
             let urls: Vec<crate::counted::Counted<(String, Batch)>> = if self.is_started() {
                 std::mem::take(&mut *self.pending_urls.lock())
             } else {
@@ -330,7 +371,9 @@ impl AppCoordinator {
                 .flatten();
             for url in urls {
                 self.require_reconcile();
-                url.run(|(url, batch)| self.open_url_seen(&url, batch, front_incognito.clone()));
+                url.run(|(url, batch)| {
+                    self.open_url_seen(&url, batch, front_incognito.clone(), Default::default())
+                });
             }
             if self.take_dirty() && self.is_started() {
                 self.reconcile_showing_windows_first();

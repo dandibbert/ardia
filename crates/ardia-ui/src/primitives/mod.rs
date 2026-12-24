@@ -1,4 +1,5 @@
 pub mod a11y;
+pub mod ambient;
 pub mod appear;
 pub mod cap_letter;
 pub mod controls;
@@ -29,9 +30,12 @@ pub mod reveal_highlight;
 pub mod shapes;
 pub mod sheets;
 pub mod site_icons;
+pub mod steady_weight;
+pub(crate) mod suggestion;
 pub mod symbol_glyphs;
 pub mod text_editing;
 pub mod text_input;
+mod text_input_event;
 mod text_input_wrap;
 pub mod theme_bridge;
 pub mod toasts;
