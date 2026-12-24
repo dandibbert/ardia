@@ -456,6 +456,7 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
     "extension_window_requests.rs": 1,
     "import_run/session_tabs.rs": 1,
     "ipc.rs": 1,
+    "little_ardia_link.rs": 1,
     "little_downloads.rs": 1,
     "live/mod.rs": 1,
     "live/oauth.rs": 1,
