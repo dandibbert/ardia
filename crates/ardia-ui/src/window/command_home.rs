@@ -249,6 +249,7 @@ pub fn runs_without_a_window(command: Command) -> bool {
             | RestoreClosed
             | ToggleSidebarSide
             | OpenSettings
+            | ManageExtensions
             | OpenFile
             | ImportBrowserData
             | ShowOnboarding
