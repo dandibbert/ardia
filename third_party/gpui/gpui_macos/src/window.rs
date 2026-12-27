@@ -81,6 +81,7 @@ pub(crate) mod external_drag_source;
 use external_drag_source::ExternalDragSource;
 mod drawable_budget;
 mod external_drop;
+mod external_surface;
 mod fetch_landing;
 mod fetch_service;
 mod first_frame;
@@ -792,6 +793,7 @@ pub(crate) struct MacWindowState {
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
     last_key_equivalent: Option<SeenKeyEquivalent>,
+    frame_wakes: u64,
     last_left_mouse_down_event: Option<Retained<AnyObject>>,
     pub(crate) handed_window_move: Option<crate::fast::composition::HandedWindowMove>,
     pub(crate) window_move_serial: u64,
@@ -1783,6 +1785,7 @@ fn wake_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         return;
     }
     lock.note_frame_activity();
+    lock.frame_wakes = lock.frame_wakes.wrapping_add(1);
     let state = &mut *lock;
     match &mut state.frame_source {
         FrameSource::Metal(frames) => {
@@ -2040,6 +2043,7 @@ impl MacWindow {
                 appearance_changed_callback: None,
                 input_handler: None,
                 last_key_equivalent: None,
+                frame_wakes: 0,
                 last_left_mouse_down_event: None,
                 handed_window_move: None,
                 window_move_serial: 0,
@@ -3723,6 +3727,10 @@ impl PlatformWindow for MacWindow {
         unsafe { native_views::attach(&self.0, id, view) }
     }
 
+    fn new_external_surface(&self) -> anyhow::Result<Rc<dyn gpui::PlatformExternalSurface>> {
+        Ok(Rc::new(external_surface::CaContextHost::new()?))
+    }
+
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
         native_views::set_focused(&self.0, id);
     }
@@ -3939,6 +3947,10 @@ impl PlatformWindow for MacWindow {
         }
         drop(lock);
         schedule_commit_display(&self.0);
+    }
+
+    fn native_view_placements_shown(&self) -> bool {
+        !self.0.lock().deferred_presents.holds_layouts()
     }
 
     fn awaits_presentation(&self) -> bool {
@@ -5246,6 +5258,17 @@ unsafe fn holds_keyboard_input(view: &AnyObject) -> bool {
 }
 
 extern "C" fn handle_key_event(
+    this: &AnyObject,
+    native_event: *mut AnyObject,
+    key_equivalent: bool,
+) -> Bool {
+    let window_state = unsafe { get_window_state(this) };
+    gesture_present::answer_key(&window_state, || {
+        dispatch_key_event(this, native_event, key_equivalent)
+    })
+}
+
+fn dispatch_key_event(
     this: &AnyObject,
     native_event: *mut AnyObject,
     key_equivalent: bool,

@@ -7,17 +7,14 @@ use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use ardia_fs::windows_identity::{Descriptor, owner_only};
 use ardia_state::persistence::DataDir;
 use serde_json::Value;
 use uuid::Uuid;
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HLOCAL, INVALID_HANDLE_VALUE,
-    LocalFree,
+    ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
 };
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
@@ -67,11 +64,8 @@ fn wide(text: &str) -> Vec<u16> {
 
 pub mod identity {
     use std::os::windows::io::AsRawHandle;
-    use std::ptr::null_mut;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows_sys::Win32::Security::{IsValidSid, PSID};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
     };
@@ -93,28 +87,7 @@ pub mod identity {
         }
     }
 
-    pub use ardia_fs::windows_identity::{current_user, process_user};
-
-    pub fn sid_string(sid: &[u8]) -> Option<String> {
-        if sid.len() < 8
-            || sid.len() < 8 + 4 * usize::from(sid[1])
-            || unsafe { IsValidSid(sid.as_ptr() as PSID) } == 0
-        {
-            return None;
-        }
-        let mut text: *mut u16 = null_mut();
-        if unsafe { ConvertSidToStringSidW(sid.as_ptr() as PSID, &mut text) } == 0 || text.is_null()
-        {
-            return None;
-        }
-        let mut length = 0usize;
-        while unsafe { *text.add(length) } != 0 {
-            length += 1;
-        }
-        let out = String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) }).ok();
-        unsafe { LocalFree(text as HLOCAL) };
-        out
-    }
+    pub use ardia_fs::windows_identity::{current_user, process_user, sid_string};
 
     pub fn process_image(pid: u32) -> Option<std::path::PathBuf> {
         if pid == 0 {
@@ -206,42 +179,11 @@ pub fn own_pipe_name(socket: &Path) -> Option<String> {
     pipe_name(socket, &identity::sid_string(&user)?)
 }
 
-pub fn owner_only_sddl(user_sid: &str) -> String {
-    format!("D:P(A;;GA;;;{user_sid})")
-}
-
-struct Descriptor(PSECURITY_DESCRIPTOR);
-
-impl Drop for Descriptor {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { LocalFree(self.0 as HLOCAL) };
-        }
-    }
-}
-
-fn owner_only(user_sid: &str) -> io::Result<Descriptor> {
-    let sddl = wide(&owner_only_sddl(user_sid));
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    let made = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    };
-    if made == 0 || descriptor.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(Descriptor(descriptor))
-}
-
 fn create_instance(name: &str, first: bool, descriptor: &Descriptor) -> io::Result<Pipe> {
     let name = wide(name);
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0,
+        lpSecurityDescriptor: descriptor.as_ptr(),
         bInheritHandle: 0,
     };
     let open_mode = PIPE_ACCESS_DUPLEX
@@ -323,7 +265,7 @@ fn publish_slots(data: &Path, slots: &[u8]) -> io::Result<()> {
 
 fn create_pool(data: &Path, name: &str, descriptor: &Descriptor) -> io::Result<Vec<Pipe>> {
     let mut instances = Vec::with_capacity(PIPE_INSTANCES);
-    let first = super::claim_first_instance(
+    let first = super::platform::claim_first_instance(
         || create_instance(name, true, descriptor).map_err(taken_when_busy),
         || pipe_exists(name),
     )
@@ -647,9 +589,18 @@ fn serve_connection(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use windows_sys::Win32::System::Pipes::{DisconnectNamedPipe, PeekNamedPipe};
+
+    pub(crate) fn connected_pair() -> (Pipe, Pipe) {
+        let sid = identity::sid_string(&identity::current_user().unwrap()).unwrap();
+        let name = pipe_slot_name(r"\\.\pipe\ardia-test", Uuid::new_v4());
+        let ours = create_instance(&name, true, &owner_only(&sid).unwrap()).unwrap();
+        let theirs = Pipe::open(&name).unwrap();
+        assert!(wait_for_client(&ours));
+        (ours, theirs)
+    }
 
     #[test]
     fn the_pipe_is_named_for_this_user_and_data_folder_and_refuses_odd_identities() {
@@ -671,7 +622,10 @@ mod tests {
         for odd in ["", "x", r"S-1\..\evil", "S-1-5 21", &"S-1".repeat(100)] {
             assert_eq!(pipe_name(&socket, odd), None, "{odd:?}");
         }
-        assert_eq!(owner_only_sddl("S-1-5-21-9"), "D:P(A;;GA;;;S-1-5-21-9)");
+        assert_eq!(
+            ardia_fs::windows_identity::owner_only_sddl("S-1-5-21-9"),
+            "D:P(A;;GA;;;S-1-5-21-9)"
+        );
     }
 
     #[test]
@@ -899,8 +853,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!app.control_connection_live(connection));
-        app.pump();
-        assert_eq!(revocations.recv_timeout(wait).unwrap(), id);
+        let deadline = Instant::now() + wait;
+        let revoked = loop {
+            app.pump();
+            match revocations.recv_timeout(Duration::from_millis(5)) {
+                Ok(revoked) => break revoked,
+                Err(_) => assert!(Instant::now() < deadline, "the grant is still live"),
+            }
+        };
+        assert_eq!(revoked, id);
     }
 
     const PATIENT: Duration = Duration::from_secs(30);
