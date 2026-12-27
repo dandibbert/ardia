@@ -42,8 +42,10 @@ fn app_shortcuts_pressed_in_settings_reach_the_app_when_no_browser_window_is_ope
     browser.remove_window(cx);
     let mut reached = 0;
     for command in Command::ALL.iter().copied().filter(|c| c.is_app_wide()) {
-        if matches!(command, Command::NewWindow | Command::CloseWindow)
-            || SettingsDestination::from_command(command, None, None).is_some()
+        if matches!(
+            command,
+            Command::NewWindow | Command::CloseWindow | Command::ManageExtensions
+        ) || SettingsDestination::from_command(command, None, None).is_some()
         {
             continue;
         }
@@ -88,5 +90,27 @@ fn new_window_pressed_in_settings_still_opens_one_when_no_browser_window_is_open
     let before = mains(&browser);
     press(settings, cx, "newWindow");
     assert_eq!(mains(&browser), before + 1);
+    assert_eq!(sent_to_the_app(&browser), Vec::new());
+}
+
+#[gpui::test]
+fn manage_extensions_pressed_in_settings_opens_its_page_when_no_browser_window_is_open(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let settings = settings_window(cx, browser.host.clone());
+    cx.run_until_parked();
+    browser.remove_window(cx);
+    let pages = |browser: &Browser| {
+        browser
+            .state()
+            .tabs
+            .values()
+            .filter(|tab| tab.url.starts_with("ardia://extensions"))
+            .count()
+    };
+    assert_eq!(pages(&browser), 0);
+    press(settings, cx, Command::ManageExtensions.id());
+    assert_eq!(pages(&browser), 1);
     assert_eq!(sent_to_the_app(&browser), Vec::new());
 }
