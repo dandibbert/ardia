@@ -402,7 +402,7 @@ fn downloading(app: &AppCoordinator, id: &str) {
     .expect("listed");
 }
 
-fn download_questions(app: &AppCoordinator) -> Vec<(u32, bool)> {
+pub(super) fn download_questions(app: &AppCoordinator) -> Vec<(u32, bool)> {
     app.take_effects()
         .into_iter()
         .filter_map(|effect| match effect {
@@ -415,7 +415,7 @@ fn download_questions(app: &AppCoordinator) -> Vec<(u32, bool)> {
         .collect()
 }
 
-fn quitting_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+pub(super) fn quitting_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     let (app, mock) = plain_app();
     open_window(&app, WindowKind::Main, None, None);
     app.pump();
@@ -452,7 +452,7 @@ fn system_quit() -> EngineEvent {
     }
 }
 
-fn system_quit_attempt(command: &str, attempt: &str) -> EngineEvent {
+pub(super) fn system_quit_attempt(command: &str, attempt: &str) -> EngineEvent {
     EngineEvent::MenuCommand {
         command: command.into(),
         arg: Some(attempt.into()),
@@ -467,7 +467,7 @@ fn emit_confirm_downloads(mock: &MockBrowserEngine, window: EngineWindowId, requ
     });
 }
 
-fn emit_overflow(mock: &MockBrowserEngine, base: u64) {
+pub(super) fn emit_overflow(mock: &MockBrowserEngine, base: u64) {
     for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
         mock.emit(EngineEvent::TabWillClose {
             tab: EngineTabId::from_raw(base + n).expect("tab"),
@@ -479,7 +479,7 @@ fn holds_terminate(app: &Arc<AppCoordinator>) -> bool {
     crate::policy::AppPolicy::new(Arc::downgrade(app), Vec::new()).holds_terminate()
 }
 
-fn terminate_attempts(mock: &MockBrowserEngine) -> Vec<(bool, Option<String>)> {
+pub(super) fn terminate_attempts(mock: &MockBrowserEngine) -> Vec<(bool, Option<String>)> {
     mock.calls()
         .into_iter()
         .filter_map(|call| match call {
@@ -1147,6 +1147,82 @@ fn a_quit_that_waits_for_an_answer_brings_its_question_forward() {
     app.take_effects();
     app.request_quit();
     assert!(!comes_forward(&app), "it went with its window");
+}
+
+#[test]
+fn ardia_asks_about_downloads_itself_where_the_engine_does_not() {
+    use ardia_engine::EngineBackend;
+
+    for (backend, ardia_asks) in [
+        (EngineBackend::Linux, true),
+        (EngineBackend::Windows, true),
+        (EngineBackend::Mac, false),
+    ] {
+        let (app, _) = plain_app_on(backend);
+        open_window(&app, WindowKind::Main, None, None);
+        app.pump();
+        downloading(&app, "chromium-download-1");
+        app.take_effects();
+        app.request_quit();
+        assert_eq!(app.is_shutting_down(), !ardia_asks, "{backend:?}");
+        if !ardia_asks {
+            assert_eq!(download_questions(&app), [], "{backend:?}: the engine asks");
+            continue;
+        }
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_declined(current_attempt(&app));
+        assert!(!quits(&app) && !app.is_shutting_down(), "Cancel stays");
+        app.request_quit();
+        assert_eq!(download_questions(&app), [(1, true)], "it asks again");
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(quits(&app) && app.is_shutting_down(), "Quit quits");
+    }
+}
+
+#[test]
+fn a_repeated_system_quit_shows_the_open_question_and_never_asks_or_quits_again() {
+    let warnings = crate::close_warnings::WarningCaptureGuard::new();
+    let repeated = || EngineEvent::MenuCommand {
+        command: "terminateRepeated".into(),
+        arg: None,
+    };
+    let (app, mock) = plain_app();
+    open_window(&app, WindowKind::Main, None, None);
+    app.pump();
+    app.dispatch_action(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("warnBeforeQuitting", true),
+        from_sync: false,
+    })
+    .unwrap();
+    app.take_effects();
+    let repeat = || {
+        mock.emit(repeated());
+        app.pump();
+        let effects = app.take_effects();
+        assert!(
+            effects
+                .iter()
+                .all(|effect| *effect == ShellEffect::ComeForwardToAsk { window: None }),
+            "{effects:?}"
+        );
+        assert!(warnings.take_reply().is_none(), "it never asks again");
+        effects.len()
+    };
+    assert_eq!(repeat(), 0, "no quit is open");
+    mock.emit(system_quit());
+    app.pump();
+    assert!(comes_forward(&app), "the question itself");
+    let _unanswered = warnings.take_reply().expect("the quit asks");
+    let asking = current_attempt(&app);
+    for _ in 0..2 {
+        assert_eq!(repeat(), 1, "the open question comes forward");
+        assert_eq!(current_attempt(&app), asking, "it is still the same one");
+    }
+    assert!(terminate_answers(&mock).is_empty() && !app.is_shutting_down());
+    app.end_quit_attempt(asking);
+    app.take_effects();
+    assert_eq!(terminate_answers(&mock), [false]);
+    assert_eq!(repeat(), 0, "it was answered");
 }
 
 #[test]

@@ -1777,3 +1777,896 @@ fn a_page_open_in_another_window_stays_there_if_the_other_profile_keeps_the_app_
     assert!(lost.is_empty(), "{lost:?}");
     check_invariants(&s.w.state);
 }
+
+const CHAT: &str = "https://chat.example/";
+
+struct Bringing {
+    s: Shared,
+    chat: TabId,
+}
+
+impl Bringing {
+    fn new(windows: usize, sharing: usize, personal_shown: bool) -> Bringing {
+        let mut s = Shared::new(false, windows);
+        for n in 2..sharing {
+            let profile = s.w.create_profile(&format!("Shared {n}"));
+            s.w.act(Action::ShareProfileData {
+                profile: profile.clone(),
+                with: s.home.clone(),
+            });
+            let patch = ProfilePatch {
+                share_top_apps: Some(true),
+                ..ProfilePatch::default()
+            };
+            s.w.act(Action::UpdateProfile { profile, patch });
+        }
+        let away = s.w.create_profile("Away");
+        if !personal_shown {
+            let old = s.w.state.window_order.clone();
+            for _ in 0..windows {
+                let opened = s.w.act(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: Some(away.clone()),
+                    url: Some("https://away.example/".into()),
+                    frame: None,
+                });
+                s.window = opened.window.expect("a window");
+            }
+            for window in old.iter().cloned() {
+                s.w.act(Action::CloseWindow { window });
+            }
+        }
+        let chat = s.w.tab_in(&s.window, &away, CHAT);
+        s.w.set_pin(&chat, Some(TabPin::TILE));
+        Bringing { s, chat }
+    }
+
+    fn other_window(&self) -> WindowId {
+        let mut order = self.s.w.state.window_order.iter();
+        let other = order.find(|id| **id != self.s.window);
+        other.expect("a second window").clone()
+    }
+
+    fn orders(&self) -> Vec<(String, Vec<String>)> {
+        let state = &self.s.w.state;
+        let mut out = Vec::new();
+        for profile in state.profiles.values().filter(|p| p.share_top_apps) {
+            for window in state.windows.values() {
+                let tabs = window.tab_ids.iter().map(|id| &state.tabs[id]);
+                let mine = tabs.filter(|t| t.profile_id == profile.id);
+                let tiles = mine.filter(|t| t.pin == Some(TabPin::TILE));
+                let homes: Vec<_> = tiles.map(|t| t.pin_home().to_owned()).collect();
+                if !homes.is_empty() {
+                    out.push((format!("{} in {}", profile.name, window.id), homes));
+                }
+            }
+            if let Some(park) = state.persisted.parked_pins.get(&profile.id) {
+                let homes = park.tabs.iter().map(|t| t.snapshot.url.clone());
+                out.push((format!("{} set aside", profile.name), homes.collect()));
+            }
+        }
+        out
+    }
+
+    fn places(&self, url: &str) -> Vec<(String, usize)> {
+        let state = &self.s.w.state;
+        let sharing = state.profiles.values().filter(|p| p.share_top_apps);
+        let mut out = Vec::new();
+        for profile in sharing {
+            let mut shown = false;
+            for window in state.windows.values() {
+                let tabs = window.tab_ids.iter().map(|id| &state.tabs[id]);
+                let mine: Vec<_> = tabs.filter(|t| t.profile_id == profile.id).collect();
+                if !mine.is_empty() {
+                    shown = true;
+                    let tiles = mine.iter().filter(|t| t.pin == Some(TabPin::TILE));
+                    let tiles = tiles.filter(|t| t.pin_home() == url).count();
+                    out.push((format!("{} in {}", profile.name, window.id), tiles));
+                }
+            }
+            if !shown {
+                let aside = state.persisted.parked_pins.get(&profile.id);
+                let aside = aside.into_iter().flat_map(|park| &park.tabs);
+                let tiles = aside.filter(|t| t.snapshot.url == url).count();
+                out.push((format!("{} set aside", profile.name), tiles));
+            }
+        }
+        out
+    }
+}
+
+fn layout_with_chat(window: WindowId, work: &ProfileId) -> Action {
+    let tile = LayoutTab {
+        url: CHAT.into(),
+        profile: Some(work.clone()),
+        pin: Some(LayoutPin::Tile),
+        pinned_url: Some(CHAT.into()),
+        ..LayoutTab::default()
+    };
+    let layout = SavedLayout {
+        tabs: vec![tile],
+        ..SavedLayout::default()
+    };
+    Action::RestoreLayout {
+        window,
+        layout: Box::new(layout),
+        close_others: false,
+    }
+}
+
+#[test]
+fn a_top_app_brought_into_a_sharing_profile_reaches_every_other_one() {
+    let mut wrong = Vec::new();
+    for how in ["menu", "background", "drop", "layout"] {
+        for work_in in ["another window", "this window", "no window"] {
+            for windows in 2..=3 {
+                for sharing in 2..=3 {
+                    for personal_shown in [true, false] {
+                        let case = format!(
+                            "{how}, Work in {work_in}, {windows} windows, {sharing} sharing, Personal shown {personal_shown}"
+                        );
+                        let mut b = Bringing::new(windows, sharing, personal_shown);
+                        let (window, work) = (b.s.window.clone(), b.s.work.clone());
+                        let other = b.other_window();
+                        match work_in {
+                            "another window" => drop(b.s.w.tab_in(&other, &work, NEWS)),
+                            "this window" => drop(b.s.w.tab_in(&window, &work, NEWS)),
+                            _ => {}
+                        }
+                        let mail = b.places(MAIL);
+                        assert!(mail.iter().all(|(_, n)| *n == 1), "{case}: {mail:?}");
+                        let tabs = vec![b.chat.clone()];
+                        let profile = work.clone();
+                        b.s.w.act(match how {
+                            "drop" => Action::DropTabsInProfile {
+                                tabs,
+                                profile,
+                                before: None,
+                                lane: ProfileLane::Tile,
+                            },
+                            "layout" => layout_with_chat(window.clone(), &work),
+                            _ => Action::MoveTabsToProfile {
+                                tabs,
+                                profile,
+                                before: None,
+                                background: how == "background",
+                            },
+                        });
+                        check_invariants(&b.s.w.state);
+                        for url in [CHAT, MAIL] {
+                            let places = b.places(url);
+                            if places.iter().any(|(_, n)| *n != 1) {
+                                wrong.push(format!("{case}: {url} {places:?}"));
+                            }
+                        }
+                        let orders = b.orders();
+                        if orders.iter().any(|(_, homes)| *homes != orders[0].1) {
+                            wrong.push(format!("{case}: not in one order, {orders:?}"));
+                        }
+                        let tabs = b.s.w.state.tabs.values();
+                        let mut tiles = tabs.filter(|t| {
+                            t.profile_id == work && t.pin_home() == CHAT && t.is_pinned()
+                        });
+                        let tile = tiles.next().expect("Chat in Work").id.clone();
+                        b.s.w.set_pin(&tile, None);
+                        let places = b.places(CHAT);
+                        if places.iter().any(|(_, n)| *n != 0) {
+                            wrong.push(format!("{case}: unpinned, and still {places:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_window_that_only_lacks_top_apps_never_takes_one_out_or_brings_one_back() {
+    for step in ["a tab behind", "a new window", "a reopened window"] {
+        for unpinned in [false, true] {
+            let mut b = Bringing::new(2, 3, true);
+            let work = b.s.work.clone();
+            let other = b.other_window();
+            b.s.w.tab_in(&other, &work, NEWS);
+            let open = Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(work.clone()),
+                url: Some("https://old.example/".into()),
+                frame: None,
+            };
+            let old = b.s.w.act(open.clone()).window.expect("a window");
+            b.s.w.act(Action::CloseWindow { window: old });
+            if unpinned {
+                let tile = b.s.mail_tile(&work);
+                b.s.w.set_pin(&tile, None);
+            }
+            match step {
+                "a tab behind" => drop(b.s.w.tab_in(&b.s.window.clone(), &work, LETTER)),
+                "a new window" => drop(b.s.w.act(open)),
+                _ => {
+                    let closed = b.s.w.state.closed.windows.last().expect("listed");
+                    let id = closed.id.clone();
+                    b.s.w.act(Action::RestoreClosed { id, window: None });
+                }
+            }
+            let places = b.places(MAIL);
+            let want = usize::from(!unpinned);
+            let right = places.iter().all(|(_, n)| *n == want);
+            assert!(right, "{step}, unpinned {unpinned}: {places:?}");
+            check_invariants(&b.s.w.state);
+        }
+    }
+}
+
+#[test]
+fn a_page_the_profiles_already_have_is_not_doubled_by_another_top_app_for_it() {
+    for personal in ["shown", "set aside"] {
+        for work_keeps in ["a row", "a Top App"] {
+            let case = format!("Personal {personal}, Work keeps {work_keeps}");
+            let mut b = Bringing::new(2, 2, true);
+            let (home, work) = (b.s.home.clone(), b.s.work.clone());
+            let away = b.s.w.state.tabs[&b.chat].profile_id.clone();
+            let mut window = b.s.window.clone();
+            let mut other = b.other_window();
+            b.s.w.tab_in(&other, &work, NEWS);
+            if work_keeps == "a row" && personal == "shown" {
+                let copy = b.s.mail_tile(&work);
+                b.s.w.set_pin(&copy, Some(TabPin::Row));
+                let mut tabs = b.s.w.state.tabs.values();
+                let plain = tabs.find(|t| t.profile_id == home && t.url == MAIL);
+                let plain = plain.expect("Mail in Personal").id.clone();
+                b.s.w.set_pin(&plain, Some(TabPin::TILE));
+            }
+            if personal == "set aside" {
+                let old = b.s.w.state.window_order.clone();
+                let mut open = |profile: &ProfileId| {
+                    let opened = b.s.w.act(Action::OpenWindow {
+                        kind: WindowKind::Main,
+                        profile: Some(profile.clone()),
+                        url: Some(NEWS.into()),
+                        frame: None,
+                    });
+                    opened.window.expect("a window")
+                };
+                (window, other) = (open(&away), open(&work));
+                for window in old.iter().cloned() {
+                    b.s.w.act(Action::CloseWindow { window });
+                }
+                let aside = &b.s.w.state.persisted.parked_pins;
+                assert!(aside.contains_key(&home), "{case}: before");
+                if work_keeps == "a row" {
+                    let copy = b.s.mail_tile(&work);
+                    let tabs = Arc::make_mut(&mut b.s.w.state.tabs);
+                    let copy = Arc::make_mut(tabs.get_mut(&copy).expect("the copy"));
+                    copy.pin = Some(TabPin::Row);
+                }
+            }
+            let row = |b: &Bringing| {
+                let state = &b.s.w.state;
+                let tabs = state.windows[&other].tab_ids.iter().map(|t| &state.tabs[t]);
+                let rows = tabs.filter(|t| t.pin == Some(TabPin::Row) && t.pin_home() == MAIL);
+                rows.count()
+            };
+            let had = (b.places(MAIL), row(&b));
+            let tab = b.s.w.tab_in(&window, &away, MAIL);
+            b.s.w.set_pin(&tab, Some(TabPin::TILE));
+            b.s.w.act(Action::MoveTabsToProfile {
+                tabs: vec![tab],
+                profile: work,
+                before: None,
+                background: true,
+            });
+            check_invariants(&b.s.w.state);
+            let personal = |places: Vec<(String, usize)>| {
+                let places = places.into_iter();
+                let mine = places.filter(|(place, _)| place.starts_with("Personal"));
+                mine.collect::<Vec<_>>()
+            };
+            let (places, rows) = had;
+            let places = personal(places);
+            assert!(places.iter().all(|(_, n)| *n == 1), "{case}: {places:?}");
+            assert_eq!(personal(b.places(MAIL)), places, "{case}");
+            assert_eq!(row(&b), rows, "{case}: the row stays");
+        }
+    }
+}
+
+#[test]
+fn loading_a_saved_session_passes_no_top_app_on() {
+    let mut b = Bringing::new(1, 2, true);
+    let (window, work) = (b.s.window.clone(), b.s.work.clone());
+    b.s.w.tab_in(&window, &work, NEWS);
+    let copy = b.s.mail_tile(&work);
+    b.s.w.set_pin(&copy, Some(TabPin::Row));
+    let own = b.s.w.tab_in(&window, &work, CHAT);
+    let tabs = Arc::make_mut(&mut b.s.w.state.tabs);
+    let own = Arc::make_mut(tabs.get_mut(&own).expect("the tab"));
+    own.pin = Some(TabPin::TILE);
+    own.pinned_url = Some(CHAT.into());
+    let before = b.places(CHAT);
+    b.s.w.state = crate::common::reloaded(&b.s.w.state, b.s.w.now + 1);
+    assert_eq!(
+        b.places(CHAT),
+        before,
+        "what was apart stays as it was saved"
+    );
+}
+const GARDEN: &str = "https://garden.example/";
+
+impl Shared {
+    fn page_in(&self, window: &WindowId, profile: &ProfileId, url: &str) -> Option<TabId> {
+        let state = &self.w.state;
+        let mut ids = state.windows[window].tab_ids.iter();
+        let is_it = |t: &Tab| t.profile_id == *profile && t.url == url;
+        ids.find(|id| is_it(&state.tabs[*id])).cloned()
+    }
+
+    fn work_keeps_mail_as(&mut self, there: &WindowId, keeps: &str) {
+        if keeps == "a Top App" {
+            return;
+        }
+        let (home, work, window) = (self.home.clone(), self.work.clone(), self.window.clone());
+        let copy = self.page_in(there, &work, MAIL).expect("Work's Mail");
+        if keeps == "a row" {
+            self.w.act(Action::DropTabsInProfile {
+                tabs: vec![copy],
+                profile: work,
+                before: None,
+                lane: ProfileLane::Row,
+            });
+        } else {
+            let other = self.w.tab_in(there, &work, "https://other.example/");
+            let made = self.w.act(Action::GroupTabs {
+                tabs: vec![other],
+                name: "Folder".into(),
+                pinned: true,
+            });
+            self.w.act(Action::DropIntoGroup {
+                group: made.group.expect("a folder"),
+                tabs: vec![copy],
+            });
+        }
+        let mail = self.page_in(&window, &home, MAIL);
+        let mail = mail.unwrap_or_else(|| self.w.tab_in(&window, &home, MAIL));
+        self.w.set_pin(&mail, Some(TabPin::TILE));
+    }
+
+    fn close_by_its_last_tab(&mut self, window: &WindowId) {
+        let home = self.home.clone();
+        let last = self.w.tab_in(window, &home, "https://last.example/");
+        self.w.act(Action::ActivateTab { tab: last });
+        let state = &self.w.state;
+        let ids = state.windows[window].tab_ids.iter().cloned();
+        let (pins, tabs) = ids.partition(|id| state.tabs[id].is_pinned());
+        let _ = self.w.try_act(Action::SleepTabs { tabs: pins });
+        self.w.act(Action::CloseTabs {
+            tabs,
+            last_closes_window: true,
+        });
+    }
+}
+
+impl Bringing {
+    fn without_chat(windows: usize, sharing: usize) -> (Bringing, WindowId) {
+        let mut b = Bringing::new(windows, sharing, true);
+        b.s.w.set_pin(&b.chat, None);
+        b.s.w.act(Action::CloseTabs {
+            tabs: vec![b.chat.clone()],
+            last_closes_window: false,
+        });
+        let opened = b.s.w.act(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: Some(b.s.work.clone()),
+            url: Some(NEWS.into()),
+            frame: None,
+        });
+        (b, opened.window.expect("a window"))
+    }
+
+    fn order_in(&self, profile: &str) -> Vec<Vec<String>> {
+        let mut mine = self.orders();
+        mine.retain(|(place, _)| place.starts_with(profile));
+        let mut orders: Vec<_> = mine.into_iter().map(|(_, homes)| homes).collect();
+        orders.dedup();
+        orders
+    }
+
+    fn count_in(&self, profile: &str, url: &str) -> Vec<usize> {
+        let mut places = self.places(url);
+        places.retain(|(place, _)| place.starts_with(profile));
+        places.into_iter().map(|(_, count)| count).collect()
+    }
+}
+
+#[test]
+fn a_profile_whose_last_window_closes_keeps_the_top_apps_it_had() {
+    let mut wrong = Vec::new();
+    for keeps in ["a row", "a folder", "a Top App"] {
+        for (sharing, windows) in [(2, 1), (2, 2), (3, 1), (3, 2)] {
+            for by_tab in [false, true] {
+                let case = format!(
+                    "Work keeps {keeps}, {sharing} profiles, {windows} windows, by the last tab {by_tab}"
+                );
+                let (mut b, there) = Bringing::without_chat(windows, sharing);
+                let (home, work, window) = (b.s.home.clone(), b.s.work.clone(), b.s.window.clone());
+                b.s.work_keeps_mail_as(&there, keeps);
+                let garden = b.s.w.tab_in(&window, &home, GARDEN);
+                b.s.w.set_pin(&garden, Some(TabPin::TILE));
+                let own = vec![vec![MAIL.to_owned(), GARDEN.to_owned()]];
+                assert_eq!(b.order_in("Personal"), own, "{case}: before");
+                let mut mine = b.s.w.state.window_order.to_vec();
+                mine.retain(|id| *id != there);
+                for window in mine {
+                    if by_tab {
+                        b.s.close_by_its_last_tab(&window);
+                    } else {
+                        let window = window.clone();
+                        b.s.w.act(Action::CloseWindow { window });
+                    }
+                    assert!(!b.s.w.state.windows.contains_key(&window), "{case}: closed");
+                }
+                let mut expect = |b: &Bringing, when: &str, want: &[Vec<String>]| {
+                    if b.order_in("Personal") != want {
+                        wrong.push(format!("{case}, {when}: {:?}", b.order_in("Personal")));
+                    }
+                };
+                let closed = b.s.w.state.clone();
+                expect(&b, "closed", &own);
+                b.s.w.state = crate::common::reloaded(&closed, b.s.w.now + 1);
+                expect(&b, "restarted", &own);
+                b.s.w.act(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: Some(home.clone()),
+                    url: Some("https://again.example/".into()),
+                    frame: None,
+                });
+                expect(&b, "a new window", &own);
+                let in_work = usize::from(keeps == "a Top App");
+                assert_eq!(b.count_in("Work", MAIL), [in_work], "{case}: Work");
+                b.s.w.state = closed.clone();
+                let garden = b.s.page_in(&there, &work, GARDEN).expect("Work's Garden");
+                b.s.w.set_pin(&garden, None);
+                expect(&b, "Garden unpinned in Work", &[vec![MAIL.to_owned()]]);
+                if keeps == "a row" {
+                    b.s.w.state = closed;
+                    let row = b.s.page_in(&there, &work, MAIL).expect("Work's row");
+                    b.s.w.set_pin(&row, None);
+                    expect(&b, "Work's own row unpinned", &own);
+                }
+                check_invariants(&b.s.w.state);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn only_mail_in_its_window() -> (Bringing, WindowId, TabId) {
+    let (mut b, there) = Bringing::without_chat(1, 2);
+    let (home, window) = (b.s.home.clone(), b.s.window.clone());
+    let mail = b.s.page_in(&window, &home, MAIL).expect("Mail");
+    let mut tabs = b.s.w.order(&window);
+    tabs.retain(|id| *id != mail);
+    b.s.w.act(Action::ActivateTab { tab: mail.clone() });
+    b.s.w.act(Action::CloseTabs {
+        tabs,
+        last_closes_window: false,
+    });
+    (b, there, mail)
+}
+
+#[test]
+fn a_top_app_moved_out_of_a_window_that_stays_open_is_kept_by_the_others() {
+    for (background, kept) in [(false, 1), (true, 0)] {
+        let (mut b, there, mail) = only_mail_in_its_window();
+        let away = b.s.w.state.profiles.values().find(|p| p.name == "Away");
+        let away = away.expect("Away").id.clone();
+        b.s.w.act(Action::MoveTabsToProfile {
+            tabs: vec![mail],
+            profile: away,
+            before: None,
+            background,
+        });
+        let state = &b.s.w.state;
+        assert!(state.windows.contains_key(&b.s.window) && state.windows.contains_key(&there));
+        for profile in ["Personal", "Work"] {
+            let have = b.count_in(profile, MAIL);
+            assert_eq!(have, [kept], "in the background {background}: {profile}");
+        }
+        check_invariants(state);
+    }
+}
+
+#[test]
+fn a_profile_that_leaves_its_window_without_closing_it_still_gets_the_shared_top_apps() {
+    let (mut b, there, mail) = only_mail_in_its_window();
+    let tabs = Arc::make_mut(&mut b.s.w.state.tabs);
+    Arc::make_mut(tabs.get_mut(&mail).expect("Mail")).pin = None;
+    let away = b.s.w.state.profiles.values().find(|p| p.name == "Away");
+    let away = away.expect("Away").id.clone();
+    b.s.w.act(Action::MoveTabsToProfile {
+        tabs: vec![mail],
+        profile: away,
+        before: None,
+        background: false,
+    });
+    assert!(b.s.w.state.windows.contains_key(&b.s.window));
+    assert!(b.s.w.state.windows.contains_key(&there));
+    assert_eq!(b.count_in("Personal", MAIL), [1]);
+}
+
+#[test]
+fn a_step_that_closes_the_window_and_moves_its_top_app_takes_it_from_nobody() {
+    for step in ["torn off", "into Work's window", "with the whole window"] {
+        let (mut b, there, mail) = only_mail_in_its_window();
+        b.s.w.act(match step {
+            "torn off" => Action::TearOffTabs {
+                tabs: vec![mail],
+                frame: None,
+            },
+            "into Work's window" => Action::MoveTab {
+                tab: mail,
+                window: there,
+                index: 0,
+            },
+            _ => Action::MoveTabs {
+                tabs: b.s.w.order(&b.s.window),
+                window: there,
+                before: None,
+            },
+        });
+        for profile in ["Personal", "Work"] {
+            let have = b.count_in(profile, MAIL);
+            assert!(
+                have.iter().all(|n| *n == 1),
+                "{step}: {profile} has {have:?}"
+            );
+        }
+        check_invariants(&b.s.w.state);
+    }
+}
+
+#[test]
+fn a_shared_top_app_dropped_in_another_profiles_pinned_tabs_shows_its_page() {
+    for windows in 2..=3 {
+        for dropped_in in 1..windows {
+            for page in [MAIL, LETTER] {
+                let case = format!("{windows} windows, dropped in {dropped_in}, Work on {page}");
+                let mut s = Shared::new(false, windows);
+                let (home, work) = (s.home.clone(), s.work.clone());
+                let order = s.w.state.window_order.to_vec();
+                for window in &order {
+                    s.w.tab_in(window, &work, NEWS);
+                }
+                let there = &order[dropped_in];
+                for window in order.iter().filter(|window| *window != there) {
+                    let mail = s.page_in(window, &home, MAIL).expect("Mail");
+                    s.w.act(Action::ActivateTab { tab: mail });
+                }
+                let tab = s.page_in(there, &work, MAIL).expect("Work's Mail");
+                s.w.act(Action::ActivateTab { tab });
+                let live = s.w.active(there);
+                let url = Some(page.to_owned());
+                s.w.act(Action::UpdatePage {
+                    tab: live.clone(),
+                    update: PageUpdate {
+                        url,
+                        ..PageUpdate::default()
+                    },
+                });
+                s.w.act(Action::SwitchProfile {
+                    window: there.clone(),
+                    profile: home.clone(),
+                });
+                s.w.act(Action::DropTabsInProfile {
+                    tabs: vec![live.clone()],
+                    profile: home.clone(),
+                    before: None,
+                    lane: ProfileLane::Row,
+                });
+                let front = s.w.active(there);
+                let state = &s.w.state;
+                let shown = &state.tabs[&front];
+                assert_eq!(shown.profile_id, home, "{case}");
+                assert_eq!(shown.pin, Some(TabPin::Row), "{case}");
+                assert!(
+                    shown.page.has_page(),
+                    "{case}: the page is where it was dropped"
+                );
+                let greyed = PageKind::Frozen { holder: front };
+                for window in order.iter().filter(|window| *window != there) {
+                    let other = &state.tabs[&s.w.active(window)];
+                    assert_eq!(other.page.kind, greyed, "{case}: {window}");
+                }
+                let left = &state.tabs[&live];
+                assert!(
+                    left.page.has_page() && left.url == page,
+                    "{case}: Work's page"
+                );
+                check_invariants(state);
+            }
+        }
+    }
+}
+struct Moving {
+    s: Shared,
+    mail: TabId,
+}
+
+impl Moving {
+    fn new(work_keeps: &str, page: &str, sleep: &str) -> Moving {
+        let mut s = Shared::new(false, 1);
+        let (home, work, window) = (s.home.clone(), s.work.clone(), s.window.clone());
+        s.w.tab_in(&window, &work, NEWS);
+        s.work_keeps_mail_as(&window, work_keeps);
+        let mail = s.page_in(&window, &home, MAIL).expect("Mail");
+        s.w.act(Action::ActivateTab { tab: mail });
+        let mail = s.w.active(&window);
+        s.go_to(&mail, page);
+        let front = s.w.tab_in(&window, &home, "https://front.example/");
+        s.w.act(Action::ActivateTab { tab: front });
+        match sleep {
+            "asleep" => drop(s.w.act(Action::SleepTabs {
+                tabs: vec![mail.clone()],
+            })),
+            "restarted" => s.w.state = crate::common::reloaded(&s.w.state, s.w.now + 1),
+            _ => {}
+        }
+        Moving { s, mail }
+    }
+
+    fn move_to_work(&mut self, background: bool) {
+        self.s.w.act(Action::MoveTabsToProfile {
+            tabs: vec![self.mail.clone()],
+            profile: self.s.work.clone(),
+            before: None,
+            background,
+        });
+        check_invariants(&self.s.w.state);
+    }
+
+    fn pins(&self, profile: &ProfileId) -> Vec<Arc<Tab>> {
+        let tabs = self.s.w.state.tabs.values();
+        let mail = tabs.filter(|t| t.profile_id == *profile && t.pin_home() == MAIL);
+        mail.filter(|t| t.pin.is_some()).cloned().collect()
+    }
+
+    fn open_pages(&self) -> usize {
+        let tabs = self.s.w.state.tabs.values();
+        tabs.filter(|t| t.page.has_page()).count()
+    }
+}
+
+impl Shared {
+    fn go_to(&mut self, tab: &TabId, page: &str) {
+        self.w.act(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                url: Some(page.into()),
+                ..PageUpdate::default()
+            },
+        });
+    }
+}
+
+#[test]
+fn a_sleeping_top_app_takes_its_page_along_as_an_awake_one_does() {
+    for work_keeps in ["a row", "a Top App"] {
+        for sleep in ["awake", "asleep", "restarted"] {
+            let case = format!("Work keeps {work_keeps}, Mail is {sleep}");
+            let mut m = Moving::new(work_keeps, LETTER, sleep);
+            let (home, work, window) = (m.s.home.clone(), m.s.work.clone(), m.s.window.clone());
+            let before = m.open_pages();
+            m.move_to_work(false);
+            let front = &m.s.w.state.tabs[&m.s.w.active(&window)];
+            assert_eq!(
+                (&front.profile_id, front.url.as_str()),
+                (&work, LETTER),
+                "{case}"
+            );
+            assert!(front.page.has_page(), "{case}");
+            let (mine, theirs) = (m.pins(&home), m.pins(&work));
+            assert_eq!(
+                (mine.len(), theirs.len()),
+                (1, 1),
+                "{case}: both stay pinned"
+            );
+            assert_eq!(mine[0].pin, Some(TabPin::TILE), "{case}");
+            if work_keeps == "a row" {
+                assert_eq!(
+                    (mine[0].url.as_str(), front.pin.as_ref()),
+                    (MAIL, None),
+                    "{case}"
+                );
+                assert_eq!(mine[0].page.has_page(), sleep == "awake", "{case}");
+            } else {
+                let holder = front.id.clone();
+                assert_eq!(mine[0].page.kind, PageKind::Frozen { holder }, "{case}");
+            }
+            let woken = usize::from(sleep != "awake");
+            let inbox = usize::from(work_keeps == "a row" && sleep == "awake");
+            assert_eq!(m.open_pages(), before + woken + inbox, "{case}: loads");
+        }
+    }
+}
+
+#[test]
+fn a_move_wakes_no_page_that_would_not_come_along() {
+    for work_keeps in ["a row", "a Top App"] {
+        let mut home_page = Moving::new(work_keeps, MAIL, "asleep");
+        let mut behind = Moving::new(work_keeps, LETTER, "asleep");
+        let mut dragged = Moving::new(work_keeps, LETTER, "asleep");
+        let pages = [&home_page, &behind, &dragged].map(Moving::open_pages);
+        home_page.move_to_work(false);
+        behind.move_to_work(true);
+        dragged.s.w.act(Action::DropTabsInProfile {
+            tabs: vec![dragged.mail.clone()],
+            profile: dragged.s.work.clone(),
+            before: None,
+            lane: ProfileLane::Tile,
+        });
+        for (m, page) in [(&home_page, MAIL), (&behind, LETTER), (&dragged, LETTER)] {
+            let mine = m.pins(&m.s.home);
+            assert_eq!(mine.len(), 1, "{work_keeps}, {page}");
+            assert_eq!(
+                (mine[0].url.as_str(), &mine[0].page.kind),
+                (page, &PageKind::Asleep)
+            );
+        }
+        assert_eq!(
+            [&home_page, &behind, &dragged].map(Moving::open_pages),
+            pages
+        );
+    }
+}
+
+#[test]
+fn a_page_open_in_works_own_mail_stays_when_a_sleeping_one_moves_there() {
+    const OTHER: &str = "https://mail.example/write";
+    for work_keeps in ["a row", "a Top App"] {
+        let mut m = Moving::new(work_keeps, LETTER, "asleep");
+        let (home, work, window) = (m.s.home.clone(), m.s.work.clone(), m.s.window.clone());
+        let own = m.pins(&work)[0].id.clone();
+        m.s.w.act(Action::ActivateTab { tab: own.clone() });
+        m.s.go_to(&own, OTHER);
+        m.s.w.act(Action::SwitchProfile {
+            window: window.clone(),
+            profile: home.clone(),
+        });
+        m.move_to_work(false);
+        let kept = &m.s.w.state.tabs[&own];
+        assert!(kept.page.has_page() && kept.url == OTHER, "{work_keeps}");
+        let front = &m.s.w.state.tabs[&m.s.w.active(&window)];
+        if work_keeps == "a row" {
+            assert_eq!(front.url, LETTER);
+        } else {
+            assert_eq!(front.id, own);
+            assert_eq!(m.pins(&home)[0].page.kind, PageKind::Asleep);
+        }
+    }
+}
+
+#[test]
+fn of_several_moved_top_apps_only_those_that_come_along_are_woken() {
+    let sites = ["https://one.example/", "https://two.example/"];
+    for (work_keeps, mail_last, sleep) in [
+        ("a row", false, true),
+        ("a row", true, true),
+        ("a row", false, false),
+        ("a Top App", false, true),
+        ("a Top App", true, true),
+        ("a Top App", false, false),
+    ] {
+        let case = format!("Work keeps {work_keeps}, Mail last {mail_last}, asleep {sleep}");
+        let mut m = Moving::new(work_keeps, LETTER, "awake");
+        let (home, work, window) = (m.s.home.clone(), m.s.work.clone(), m.s.window.clone());
+        let mut tabs = vec![m.mail.clone()];
+        for site in sites {
+            let tab = m.s.w.tab_in(&window, &home, site);
+            m.s.w.set_pin(&tab, Some(TabPin::TILE));
+            m.s.go_to(&tab, &format!("{site}deep"));
+            tabs.push(tab);
+        }
+        if mail_last {
+            tabs.rotate_left(1);
+        }
+        let front = m.s.w.tab_in(&window, &home, "https://front.example/");
+        m.s.w.act(Action::ActivateTab { tab: front });
+        if sleep {
+            m.s.w.act(Action::SleepTabs { tabs: tabs.clone() });
+        }
+        let pages: Vec<String> = tabs
+            .iter()
+            .map(|t| m.s.w.state.tabs[t].url.clone())
+            .collect();
+        let before = m.open_pages();
+        m.s.w.act(Action::MoveTabsToProfile {
+            tabs: tabs.clone(),
+            profile: work.clone(),
+            before: None,
+            background: false,
+        });
+        check_invariants(&m.s.w.state);
+        let shown = &m.s.w.state.tabs[&m.s.w.active(&window)];
+        assert_eq!(
+            (&shown.profile_id, &shown.url),
+            (&work, &pages[2]),
+            "{case}"
+        );
+        assert!(shown.page.has_page(), "{case}");
+        let mut woken = 0;
+        for (n, tab) in tabs.iter().enumerate() {
+            let taken_out = work_keeps == "a row" && *tab == m.mail;
+            let comes = taken_out || n == 2;
+            let now = &m.s.w.state.tabs[tab];
+            assert_eq!(now.profile_id == work, comes, "{case}, tab {n}");
+            assert_eq!(now.page.has_page(), comes || !sleep, "{case}, tab {n}");
+            woken += usize::from(if sleep { comes } else { taken_out });
+        }
+        assert_eq!(m.open_pages(), before + woken, "{case}: loads");
+    }
+}
+
+fn saved_before(s: &mut Shared, tab: &TabId) {
+    let page = &mut Arc::make_mut(Arc::make_mut(&mut s.w.state.tabs).get_mut(tab).unwrap()).page;
+    page.wake = Some(ardia_state::model::restore_id(&TabId::new("tab-before")));
+}
+
+#[test]
+fn a_sleeping_top_app_from_a_reopened_window_moves_with_its_saved_history() {
+    for work_keeps in ["a row", "a Top App"] {
+        for sleep in ["asleep", "restarted"] {
+            let mut m = Moving::new(work_keeps, LETTER, sleep);
+            saved_before(&mut m.s, &m.mail);
+            m.move_to_work(false);
+            let front = &m.s.w.state.tabs[&m.s.w.active(&m.s.window)];
+            assert_eq!((&front.profile_id, front.url.as_str()), (&m.s.work, LETTER));
+            let saved = front.page.pending_restore();
+            assert_eq!(
+                saved,
+                Some("tab-before"),
+                "Work keeps {work_keeps}, {sleep}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_moved_sleeping_tab_keeps_its_saved_history_only_with_the_same_data() {
+    let mut s = Shared::new(false, 1);
+    let own_data = s.w.create_profile("Own data");
+    let (home, window) = (s.home.clone(), s.window.clone());
+    let front = s.w.active(&window);
+    for (profile, saved) in [(s.work.clone(), Some("tab-before")), (own_data, None)] {
+        for way in ["in front", "in the background", "dragged"] {
+            let tab = s.w.tab_in(&window, &home, "https://plain.example/page");
+            s.w.act(Action::ActivateTab { tab: front.clone() });
+            s.w.act(Action::SleepTabs {
+                tabs: vec![tab.clone()],
+            });
+            saved_before(&mut s, &tab);
+            let (tabs, before, profile) = (vec![tab.clone()], None, profile.clone());
+            s.w.act(if way == "dragged" {
+                let lane = ProfileLane::List(None);
+                Action::DropTabsInProfile {
+                    tabs,
+                    profile: profile.clone(),
+                    before,
+                    lane,
+                }
+            } else {
+                let background = way == "in the background";
+                Action::MoveTabsToProfile {
+                    tabs,
+                    profile: profile.clone(),
+                    before,
+                    background,
+                }
+            });
+            check_invariants(&s.w.state);
+            let moved = &s.w.state.tabs[&tab];
+            assert_eq!(moved.profile_id, profile, "{way}");
+            assert_eq!(moved.page.pending_restore(), saved, "{way}, to {profile}");
+        }
+    }
+}
