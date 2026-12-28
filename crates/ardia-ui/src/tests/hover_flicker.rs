@@ -859,6 +859,7 @@ fn address_bar_copy_button_stays_pinned_at_rightmost_edge(cx: &mut TestAppContex
             setting(&browser, cx, "addressBar", mode);
             setting(&browser, cx, "addressBarButtons", "hover");
             setting(&browser, cx, "showBookmarks", show_bookmarks);
+            setting(&browser, cx, "addressBarAction", "bookmark");
             browser.new_tab(cx, "https://example.com/path");
             browser.redraw(cx);
 

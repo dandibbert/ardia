@@ -1131,8 +1131,12 @@ fn the_address_bar_action_picks_the_sidebar_fields_page_button(cx: &mut TestAppC
     assert!(browser.bounds(cx, "field-bookmark").is_none());
     browser.patch(cx, SettingsPatch::new().set("addressBarAction", "bookmark"));
     browser.redraw(cx);
-    assert!(browser.bounds(cx, "field-bookmark").is_some());
-    assert!(browser.bounds(cx, "field-copy").is_none());
+    let bookmark = browser.drawn(cx, "field-bookmark");
+    let copy = browser.drawn(cx, "field-copy");
+    assert!(
+        bookmark.right() <= copy.left(),
+        "Copy URL stays at the right edge beside the picked action"
+    );
 }
 
 #[gpui::test]

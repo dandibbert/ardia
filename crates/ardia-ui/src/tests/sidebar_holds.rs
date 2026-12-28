@@ -735,8 +735,8 @@ fn sidebar_address_field_keeps_url_clickable_on_left_and_reveals_capped_actions_
     browser.redraw(cx);
 
     assert!(
-        browser.bounds(cx, "field-actions-hint").is_some(),
-        "hovering the URL side shows the quiet trailing hint"
+        browser.bounds(cx, "field-copy").is_some(),
+        "hovering the URL side keeps the resting Copy URL button"
     );
     assert!(
         browser.bounds(cx, "field-site-trailing").is_none(),
