@@ -849,7 +849,7 @@ fn address_bar_copy_button_stays_pinned_at_rightmost_edge(cx: &mut TestAppContex
         ),
         (
             "sidebar",
-            "arc-address",
+            "side-address",
             "field-copy",
             vec!["field-bookmark", "field-site-trailing"],
         ),
