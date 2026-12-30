@@ -723,6 +723,9 @@ pub trait Platform: 'static {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem) -> bool;
+    fn write_concealed_to_clipboard(&self, _text: String, copied: Box<dyn FnOnce(bool)>) {
+        copied(false)
+    }
 
     /// Reads the clipboard, resolving once its contents are available.
     ///
@@ -1594,7 +1597,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
 
     #[allow(missing_docs)]
     fn new_external_surface(&self) -> Result<Rc<dyn crate::PlatformExternalSurface>> {
-        anyhow::bail!("this platform cannot show a surface from another process")
+        anyhow::bail!(crate::UnsupportedExternalSurface(
+            "this platform cannot show a surface from another process"
+        ))
     }
 
     /// Gives keyboard input to the native view, or back to the window's own

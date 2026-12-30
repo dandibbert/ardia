@@ -110,7 +110,7 @@ jobs:
       - name: Fetch prebuilt Chromium Framework
         run: |
           export ARDIA_ENGINE_CACHE="$RUNNER_TEMP/engines"
-          framework=$(scripts/build-gpui-macos.sh --release --print-framework)
+          framework=$(scripts/build/macos.sh --release --print-framework)
           echo "ARDIACORE_FRAMEWORK=$framework" >> "$GITHUB_ENV"
 
       - name: Build GPUI Release archive
@@ -120,7 +120,7 @@ jobs:
           mkdir -p "$dist"
           echo "DIST_DIR=$dist" >> "$GITHUB_ENV"
           export SPARKLE_HOME="$RUNNER_TEMP/sparkle"
-          scripts/release/gpui-archive.sh "$dist" "$ARDIACORE_FRAMEWORK" "$GITHUB_WORKSPACE/.gpui-target" "$ARDIA_VERSION" "$ARDIA_BUILD" nightly "$ARDIA_MIN_MACOS"
+          scripts/release/archive.sh "$dist" "$ARDIACORE_FRAMEWORK" "$GITHUB_WORKSPACE/.gpui-target" "$ARDIA_VERSION" "$ARDIA_BUILD" nightly "$ARDIA_MIN_MACOS"
 
       - name: Import the test signing certificate
         env:
@@ -205,7 +205,7 @@ jobs:
           else
             /usr/libexec/PlistBuddy -c "Delete :SUFeedURL" "$plist" 2>/dev/null || true
           fi
-          entitlements="$GITHUB_WORKSPACE/crates/ardia-app/resources/Ardia.entitlements"
+          entitlements="$GITHUB_WORKSPACE/crates/app/resources/Ardia.entitlements"
           if [ "$SIGN_IDENTITY" = "-" ]; then
             codesign --force --sign - --entitlements "$entitlements" Ardia.app
           else
