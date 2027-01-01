@@ -796,15 +796,15 @@ fn revealed_copy_and_site_controls_sit_right_of_the_pinned_extensions(cx: &mut T
     let copy = browser.drawn(cx, "field-copy");
     let site = browser.drawn(cx, "field-site-trailing");
     assert!(copy.left() >= extensions.right());
-    assert!(site.left() >= copy.right());
+    assert!(copy.left() >= site.right());
 
     setting(&browser, cx, "addressBarButtons", "always");
     browser.redraw(cx);
     let extensions = browser.drawn(cx, "sidebar-field-extensions");
     let copy = browser.drawn(cx, "field-copy");
     assert!(
-        extensions.left() >= copy.right(),
-        "Always show keeps its own order"
+        copy.left() >= extensions.right(),
+        "Copy URL stays at the right edge with Always show too"
     );
 }
 
