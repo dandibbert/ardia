@@ -45,7 +45,6 @@ env:
 
 jobs:
   changes:
-    if: ${{ !github.event.repository.fork }}
     runs-on: ubuntu-24.04
     outputs:
       site: ${{ steps.filter.outputs.site == 'true' || inputs.service == 'site' }}
@@ -94,7 +93,7 @@ jobs:
             bot:
             - apps/bot/**
             - infra/bot/**
-    if: github.ref == 'refs/heads/main'
+    if: ${{ !github.event.repository.fork && github.ref == 'refs/heads/main' }}
 
   docs:
     needs: changes
